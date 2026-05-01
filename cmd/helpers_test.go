@@ -1,35 +1,11 @@
 package cmd
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/johnweldon/nats-portal/internal/natsclient"
 )
-
-func TestAuthModeName(t *testing.T) {
-	tests := []struct {
-		name string
-		auth natsclient.Auth
-		want string
-	}{
-		{"creds", natsclient.Auth{Creds: "/x.creds"}, "creds"},
-		{"nkey", natsclient.Auth{NKey: "/x.nk"}, "nkey"},
-		{"userpass", natsclient.Auth{User: "u", Password: "p"}, "userpass"},
-		{"token", natsclient.Auth{Token: "t"}, "token"},
-		{"mtls", natsclient.Auth{TLSCert: "/c.pem", TLSKey: "/k.pem"}, "mtls"},
-		{"anonymous", natsclient.Auth{URL: "nats://x"}, "anonymous"},
-		{"creds beats userpass", natsclient.Auth{Creds: "/x.creds", User: "u"}, "creds"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := authModeName(tt.auth); got != tt.want {
-				t.Errorf("authModeName = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
 
 func TestResolveContentDirExplicitFlagWins(t *testing.T) {
 	// With a flag value, resolveContentDir returns it unchanged even
@@ -84,9 +60,18 @@ func TestLoopbackListenerBindsLoopbackOnly(t *testing.T) {
 }
 
 func TestConfigureLoggerSwitchesLevel(t *testing.T) {
-	// Just exercise both branches; we can't easily assert the slog
-	// level from here without poking at the default handler, so this
-	// is mainly a "doesn't panic, sets default" smoke test.
+	// Verify the default handler actually accepts the corresponding
+	// level after each configureLogger call.
 	configureLogger(false)
+	if !slog.Default().Enabled(t.Context(), slog.LevelInfo) {
+		t.Error("INFO not enabled after configureLogger(false)")
+	}
+	if slog.Default().Enabled(t.Context(), slog.LevelDebug) {
+		t.Error("DEBUG should NOT be enabled at INFO level")
+	}
+
 	configureLogger(true)
+	if !slog.Default().Enabled(t.Context(), slog.LevelDebug) {
+		t.Error("DEBUG not enabled after configureLogger(true)")
+	}
 }

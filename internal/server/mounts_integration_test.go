@@ -1,0 +1,324 @@
+//go:build integration
+
+package server
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/johnweldon/nats-portal/internal/mounts"
+)
+
+// installMounts attaches a parsed manifest to the test server. Called
+// after newWiredTestServer; the registry pointer is read per-request,
+// so post-construction assignment is race-free for sequential tests.
+func installMounts(t *testing.T, ts *testServer, manifestYAML string) {
+	t.Helper()
+	m, err := mounts.ParseManifest([]byte(manifestYAML))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	r, err := mounts.NewRegistry(m)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	ts.Mounts = r
+}
+
+func seedKV(t *testing.T, fix *nats.Conn, bucket string, kvs map[string]string) {
+	t.Helper()
+	js, err := fix.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range kvs {
+		if _, err := kv.PutString(k, v); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+}
+
+func TestKVMount_IndexEnumeratesKeys(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"home":   "# Home\n",
+		"about":  "# About\n",
+		"deploy": "# Deploy\n",
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	for _, want := range []string{`href="/wiki/home"`, `href="/wiki/about"`, `href="/wiki/deploy"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("index missing %q in:\n%s", want, s)
+		}
+	}
+}
+
+func TestKVMount_FetchSingleKeyAsMarkdown(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"home": "# Welcome\n\nFrom NATS KV.\n",
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/home")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "<h1>Welcome</h1>") {
+		t.Errorf("rendered body missing h1: %s", body)
+	}
+	if !strings.Contains(string(body), "From NATS KV.") {
+		t.Errorf("rendered body missing prose: %s", body)
+	}
+}
+
+func TestKVMount_DotToSlashRouting(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+      keyToPath: dot-to-slash
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"runbooks.deploy": "# Deploy runbook\n",
+	})
+
+	// URL has slashes where the key has dots
+	resp := httpGet(t, ts, httpSrv, "/wiki/runbooks/deploy")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "Deploy runbook") {
+		t.Errorf("body = %s", body)
+	}
+
+	// Index shows the dot-to-slash transformed URL
+	idx := httpGet(t, ts, httpSrv, "/wiki/")
+	defer idx.Body.Close()
+	idxBody, _ := io.ReadAll(idx.Body)
+	if !strings.Contains(string(idxBody), `href="/wiki/runbooks/deploy"`) {
+		t.Errorf("index missing transformed link: %s", idxBody)
+	}
+}
+
+func TestKVMount_KeyAllowRejectsDisallowed(t *testing.T) {
+	// nats-server itself rejects KV keys containing `..` or other
+	// shell-meta chars at write time, so the strongest "key the
+	// adversary writes" we can seed is one that NATS accepts but our
+	// keyAllow excludes -- e.g. uppercase under the default lowercase
+	// allow regex.
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"good":    "# good\n",
+		"BadCase": "# bad\n", // uppercase rejected by default allow
+	})
+
+	// Direct request for the disallowed key returns 404.
+	resp := httpGet(t, ts, httpSrv, "/wiki/BadCase")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("disallowed key status = %d, want 404", resp.StatusCode)
+	}
+
+	// Index excludes the disallowed entry but keeps the good one.
+	idx := httpGet(t, ts, httpSrv, "/wiki/")
+	defer idx.Body.Close()
+	idxBody, _ := io.ReadAll(idx.Body)
+	if strings.Contains(string(idxBody), "BadCase") {
+		t.Errorf("index leaked disallowed key: %s", idxBody)
+	}
+	if !strings.Contains(string(idxBody), "good") {
+		t.Errorf("index missing good entry: %s", idxBody)
+	}
+}
+
+func TestKVMount_MissingKeyReturns404(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{"home": "# Home\n"})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/no-such-page")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestStaticBeatsDynamic(t *testing.T) {
+	files := map[string]string{
+		"pages/wiki/static-page.md": "---\nschemaVersion: 1\ntitle: Static\n---\n# static\n",
+	}
+	ts, httpSrv, fix := newWiredTestServer(t, files)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"static-page": "# from KV\n", // would shadow if dynamic won
+		"only-in-kv":  "# kv only\n",
+	})
+
+	// /wiki/static-page should resolve to the static file, not the KV value
+	resp := httpGet(t, ts, httpSrv, "/wiki/static-page")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	if !strings.Contains(s, "<h1>static</h1>") {
+		t.Errorf("static page didn't win: %s", s)
+	}
+	if strings.Contains(s, "from KV") {
+		t.Errorf("KV body leaked despite static page: %s", s)
+	}
+
+	// /wiki/only-in-kv should fall through to KV mount
+	resp2 := httpGet(t, ts, httpSrv, "/wiki/only-in-kv")
+	defer resp2.Body.Close()
+	body2, _ := io.ReadAll(resp2.Body)
+	if !strings.Contains(string(body2), "kv only") {
+		t.Errorf("KV-only page didn't render: %s", body2)
+	}
+}
+
+func TestOSMount_IndexAndDownload(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /docs/
+    os:
+      bucket: documents
+`)
+	js, _ := fix.JetStream()
+	store, err := js.CreateObjectStore(&nats.ObjectStoreConfig{Bucket: "documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutBytes("hello.txt", []byte("hi mount")); err != nil {
+		t.Fatal(err)
+	}
+
+	idx := httpGet(t, ts, httpSrv, "/docs/")
+	defer idx.Body.Close()
+	idxBody, _ := io.ReadAll(idx.Body)
+	if !strings.Contains(string(idxBody), `href="/docs/hello.txt"`) {
+		t.Errorf("os index missing link: %s", idxBody)
+	}
+
+	dl := httpGet(t, ts, httpSrv, "/docs/hello.txt")
+	defer dl.Body.Close()
+	if dl.StatusCode != http.StatusOK {
+		t.Fatalf("download status = %d", dl.StatusCode)
+	}
+	dlBody, _ := io.ReadAll(dl.Body)
+	if string(dlBody) != "hi mount" {
+		t.Errorf("body = %q", dlBody)
+	}
+}
+
+func TestKVMount_FrontmatterLiveRendersBadgesNotBindings(t *testing.T) {
+	// A KV writer can put arbitrary frontmatter `live:` declarations
+	// in the value bytes. Per v1 trust posture, dynamic-mount KV
+	// pages render with classes=nil, which means shortcodes that
+	// reference any source emit a "reconnecting" badge rather than a
+	// live binding. nats-server still enforces all access boundaries,
+	// so this is defense-in-depth, not the primary protection.
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	// A KV value declaring a live source the KV writer would like the
+	// reader's binary to probe.
+	seedKV(t, fix, "wiki", map[string]string{
+		"hostile": `---
+schemaVersion: 1
+title: Hostile
+live:
+  - id: secret
+    kv: { bucket: secrets, key: y }
+---
+
+Look at this: {{kv-text id="secret" path="value"}}
+`,
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/hostile")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+
+	// Shortcode renders as a badge (reconnecting / unavailable / etc.),
+	// not as a live data-text binding.
+	if strings.Contains(s, `data-text="$secret`) {
+		t.Errorf("KV-mount frontmatter live: produced a live binding (should be a badge): %s", s)
+	}
+	if !strings.Contains(s, "badge-") {
+		t.Errorf("expected status badge for hostile live source: %s", s)
+	}
+}
+
+func TestMount_NoNATSReturns503OnIndex(t *testing.T) {
+	// Override Mounts on a server without NATS configured.
+	ts := newTestServer(t, nil)
+	r, _ := mounts.NewRegistry(&mounts.Manifest{
+		Version: 1,
+		Mounts: []mounts.Mount{{
+			Prefix: "/wiki/",
+			KV:     &mounts.KVMount{Bucket: "wiki"},
+		}},
+	})
+	ts.Mounts = r
+
+	// Hit /wiki (no trailing slash). /wiki/ would 301-redirect to
+	// /wiki first; the test recorder doesn't follow redirects.
+	w := ts.do(http.MethodGet, "/wiki", nil, true)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503 (no NATS)", w.Code)
+	}
+}

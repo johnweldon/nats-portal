@@ -6,61 +6,67 @@ import (
 	"testing"
 )
 
-func TestAuthOptionsSelectsCredsFirst(t *testing.T) {
+func TestAuthMode(t *testing.T) {
+	cases := []struct {
+		name string
+		auth Auth
+		want string
+	}{
+		{"creds-only", Auth{Creds: "/x.creds"}, "creds"},
+		{"nkey-only", Auth{NKey: "/x.nk"}, "nkey"},
+		{"userpass-only", Auth{User: "u", Password: "p"}, "userpass"},
+		{"token-only", Auth{Token: "t"}, "token"},
+		{"mtls-only", Auth{TLSCert: "/c", TLSKey: "/k"}, "mtls"},
+		{"anonymous", Auth{URL: "nats://x"}, "anonymous"},
+		// Priority order assertions: when multiple are set, the
+		// stronger mode wins.
+		{"creds-beats-nkey", Auth{Creds: "/c", NKey: "/n"}, "creds"},
+		{"creds-beats-userpass", Auth{Creds: "/c", User: "u", Password: "p"}, "creds"},
+		{"creds-beats-token", Auth{Creds: "/c", Token: "t"}, "creds"},
+		{"nkey-beats-userpass", Auth{NKey: "/n", User: "u", Password: "p"}, "nkey"},
+		{"nkey-beats-token", Auth{NKey: "/n", Token: "t"}, "nkey"},
+		{"userpass-beats-token", Auth{User: "u", Password: "p", Token: "t"}, "userpass"},
+		{"mtls-only-when-no-other", Auth{TLSCert: "/c", TLSKey: "/k", Token: "t"}, "token"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.auth.Mode(); got != tc.want {
+				t.Errorf("Mode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuthOptionsConsistencyWithMode(t *testing.T) {
+	// Options() switches on Mode(), so the auth-mode option is always
+	// present in opts when Mode != anonymous. We verify by counting
+	// opts: Name + (auth-option if not anonymous) + TLS extras.
 	dir := t.TempDir()
 	credsPath := filepath.Join(dir, "fake.creds")
-	// nats.go's UserCredentials defers reading until connect time, so a
-	// non-existent file is acceptable for the option-construction test.
 	if err := os.WriteFile(credsPath, []byte("dummy"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := Auth{
-		URL:      "nats://x",
-		Creds:    credsPath,
-		User:     "ignored",
-		Password: "ignored",
-		Token:    "ignored",
+	cases := []struct {
+		auth     Auth
+		wantOpts int // expected len after Options(); Name is always 1
+	}{
+		{Auth{}, 1},                                        // anonymous: just Name
+		{Auth{Creds: credsPath}, 2},                        // Name + creds
+		{Auth{User: "u", Password: "p"}, 2},                // Name + userpass
+		{Auth{Token: "t"}, 2},                              // Name + token
+		{Auth{TLSCert: "/c", TLSKey: "/k"}, 2},             // Name + mTLS
+		{Auth{Token: "t", TLSCert: "/c", TLSKey: "/k"}, 3}, // Name + token + mTLS
 	}
-	opts, err := a.Options("test")
-	if err != nil {
-		t.Fatalf("Options: %v", err)
-	}
-	if len(opts) < 2 {
-		t.Errorf("expected Name + creds option, got %d", len(opts))
-	}
-}
-
-func TestAuthOptionsUserPass(t *testing.T) {
-	a := Auth{URL: "nats://x", User: "alice", Password: "s3cret"}
-	opts, err := a.Options("test")
-	if err != nil {
-		t.Fatalf("Options: %v", err)
-	}
-	if len(opts) < 2 {
-		t.Errorf("expected Name + UserInfo option, got %d", len(opts))
-	}
-}
-
-func TestAuthOptionsToken(t *testing.T) {
-	a := Auth{URL: "nats://x", Token: "tok"}
-	opts, err := a.Options("test")
-	if err != nil {
-		t.Fatalf("Options: %v", err)
-	}
-	if len(opts) < 2 {
-		t.Errorf("expected Name + Token option, got %d", len(opts))
-	}
-}
-
-func TestAuthOptionsAnonymous(t *testing.T) {
-	a := Auth{URL: "nats://x"}
-	opts, err := a.Options("test")
-	if err != nil {
-		t.Fatalf("Options: %v", err)
-	}
-	// just the Name option
-	if len(opts) != 1 {
-		t.Errorf("anonymous should yield one option (Name), got %d", len(opts))
+	for _, tc := range cases {
+		t.Run(tc.auth.Mode(), func(t *testing.T) {
+			opts, err := tc.auth.Options("test")
+			if err != nil {
+				t.Fatalf("Options: %v", err)
+			}
+			if len(opts) != tc.wantOpts {
+				t.Errorf("len(opts) = %d, want %d (Mode=%q)", len(opts), tc.wantOpts, tc.auth.Mode())
+			}
+		})
 	}
 }
 

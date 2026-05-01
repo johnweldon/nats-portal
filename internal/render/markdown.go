@@ -16,16 +16,21 @@ import (
 // Pipeline:
 //
 //  1. Split frontmatter; parse + validate.
-//  2. Expand shortcodes -> HTML-comment placeholders.
+//  2. Expand shortcodes -> HTML-comment placeholders. Each shortcode's
+//     intended HTML output (which DOES contain `data-*` bindings) is
+//     stashed in a per-render holders map, keyed by an unguessable
+//     random salt.
 //  3. Convert markdown body via goldmark with WithUnsafe(): raw HTML
 //     (including comment placeholders) passes through.
-//  4. Sanitize via bluemonday UGCPolicy. UGCPolicy already strips data-*
-//     and on* event handlers — author-supplied raw HTML cannot bind
-//     reactivity. We explicitly enable AllowComments so the placeholder
-//     comments survive sanitization.
+//  4. Sanitize via bluemonday UGCPolicy. UGCPolicy strips data-* and
+//     on* event handlers from any HTML the AUTHOR included inline,
+//     so author-supplied raw HTML cannot bind reactivity. We enable
+//     AllowComments so the placeholder comments survive.
 //  5. Substitute placeholders with the trusted shortcode-emitted HTML
-//     (which contains the data-* bindings the renderer is allowed to
-//     produce).
+//     from step 2. This re-introduces data-* attributes -- but ONLY
+//     for shortcode output, never for author markdown. Author content
+//     cannot forge a placeholder because the salt is per-render
+//     random.
 type Renderer struct {
 	md   goldmark.Markdown
 	pol  *bluemonday.Policy

@@ -17,6 +17,7 @@ import (
 	contentembed "github.com/johnweldon/nats-portal/content"
 	"github.com/johnweldon/nats-portal/internal/auth"
 	contentpkg "github.com/johnweldon/nats-portal/internal/content"
+	"github.com/johnweldon/nats-portal/internal/mounts"
 	"github.com/johnweldon/nats-portal/internal/natsclient"
 	"github.com/johnweldon/nats-portal/internal/render"
 	"github.com/johnweldon/nats-portal/internal/server"
@@ -87,7 +88,7 @@ func runServe(args []string) int {
 	if natsCli.Available() {
 		slog.Info("NATS configured",
 			"url", auth.URL,
-			"mode", authModeName(auth),
+			"mode", auth.Mode(),
 		)
 	} else {
 		slog.Info("NATS offline (no -context/-server/NATS_URL set)")
@@ -99,6 +100,20 @@ func runServe(args []string) int {
 		return exitConfig
 	}
 
+	manifest, err := mounts.LoadManifest(layered)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "load %s: %v\n", mounts.ManifestFile, err)
+		return exitConfig
+	}
+	registry, err := mounts.NewRegistry(manifest)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mount registry: %v\n", err)
+		return exitConfig
+	}
+	if manifest != nil {
+		slog.Info("dynamic mounts loaded", "count", len(registry.Entries()))
+	}
+
 	srv := &server.Server{
 		Layered:  layered,
 		Watcher:  watcher,
@@ -106,6 +121,7 @@ func runServe(args []string) int {
 		Session:  session,
 		NATS:     natsCli,
 		Probe:    natsclient.NewProbeCache(),
+		Mounts:   registry,
 		ListenAt: ln.Addr().String(),
 	}
 
@@ -159,26 +175,6 @@ func resolveContentDir(flagVal string) string {
 		return defaultDir
 	}
 	return ""
-}
-
-// authModeName returns a one-word label describing which credential
-// path will be used for connections. Logged so operators can confirm
-// the binary picked the auth mode they intended.
-func authModeName(a natsclient.Auth) string {
-	switch {
-	case a.Creds != "":
-		return "creds"
-	case a.NKey != "":
-		return "nkey"
-	case a.User != "":
-		return "userpass"
-	case a.Token != "":
-		return "token"
-	case a.TLSCert != "":
-		return "mtls"
-	default:
-		return "anonymous"
-	}
 }
 
 // loopbackListener opens a TCP listener on 127.0.0.1:<port> only.

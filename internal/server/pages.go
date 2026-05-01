@@ -50,6 +50,11 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	src, fsPath, err := s.loadPage(urlPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
+			// Static page didn't match. Try dynamic mounts before
+			// giving up. (static-beats-dynamic precedence per plan.)
+			if s.dispatchMount(w, r, urlPath) {
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}

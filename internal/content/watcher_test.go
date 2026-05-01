@@ -51,24 +51,49 @@ func TestWatcherDebounceCollapsesBurst(t *testing.T) {
 	defer w.Close()
 	ch := w.Subscribe()
 
-	// burst of writes within the debounce window
-	for i := range 10 {
+	// 20 writes packed into well under the debounce window. fsnotify
+	// may emit one or more events per write, so we use a tight cadence
+	// and a count assertion: regardless of how many raw events arrive,
+	// the debounce must collapse the burst into a small number of
+	// broadcasts (much less than the write count).
+	const writes = 20
+	for i := range writes {
 		_ = os.WriteFile(filepath.Join(dir, "burst.md"), []byte{byte(i)}, 0o600)
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond)
 	}
 
-	// expect a single fire after the debounce window settles
-	select {
-	case <-ch:
-	case <-time.After(2 * time.Second):
-		t.Fatal("burst produced no fire")
-	}
-
-	// subsequent immediate read should NOT have a queued fire (channel cap 1)
-	select {
-	case <-ch:
-		// might fire one more time if events landed after broadcast started; tolerate
-	case <-time.After(500 * time.Millisecond):
-		// expected: debounce collapsed the burst
+	// Drain everything that arrives within a generous budget. The
+	// invariant under test: debounce drastically reduces fire count
+	// below the write count.
+	deadline := time.After(2 * time.Second)
+	idle := time.NewTimer(800 * time.Millisecond)
+	defer idle.Stop()
+	fires := 0
+	for {
+		select {
+		case <-ch:
+			fires++
+			// reset the idle timer; if more fires keep arriving, the
+			// debounce isn't collapsing as expected
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			idle.Reset(800 * time.Millisecond)
+		case <-idle.C:
+			if fires == 0 {
+				t.Fatal("burst produced no fire")
+			}
+			// debounce should keep fires well below the write count
+			if fires >= writes/2 {
+				t.Errorf("debounce did not collapse burst: %d fires for %d writes", fires, writes)
+			}
+			return
+		case <-deadline:
+			t.Fatalf("test exceeded wall-clock budget; fires=%d", fires)
+			return
+		}
 	}
 }

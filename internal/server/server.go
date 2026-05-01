@@ -8,6 +8,7 @@ import (
 
 	"github.com/johnweldon/nats-portal/internal/auth"
 	"github.com/johnweldon/nats-portal/internal/content"
+	"github.com/johnweldon/nats-portal/internal/mounts"
 	"github.com/johnweldon/nats-portal/internal/natsclient"
 	"github.com/johnweldon/nats-portal/internal/render"
 )
@@ -25,6 +26,7 @@ type Server struct {
 	Session  *auth.Session
 	NATS     *natsclient.Client     // may be nil-Available (offline)
 	Probe    *natsclient.ProbeCache // never nil; created at startup
+	Mounts   *mounts.Registry       // may be nil (no sources.yaml)
 	ListenAt string                 // host:port the binary actually bound (for Origin checks)
 }
 
@@ -33,13 +35,9 @@ type Server struct {
 // nil-Probe both yield an empty map, which the renderer treats as "all
 // sources transient" and emits status badges.
 //
-// Probes run in parallel goroutines with an overall wall-clock budget.
-// Sources that don't classify within the budget are reported as
-// ClassTransient — the page renders, the user sees a "reconnecting"
-// badge, and the next render re-probes (transient is never cached).
-// The underlying nats.go calls have their own internal timeouts and
-// don't accept a ctx, so the budget bounds aggregate wait, not each
-// individual call.
+// Production wiring around probeAll: looks up each source kind in the
+// natsclient probe cache. The cache holds ok/denied/missing across
+// renders; transient is re-probed every time.
 func (s *Server) classify(ctx context.Context, source []byte) render.Classes {
 	if s.NATS == nil || !s.NATS.Available() || s.Probe == nil {
 		return render.Classes{}
@@ -52,38 +50,53 @@ func (s *Server) classify(ctx context.Context, source []byte) render.Classes {
 	if err != nil || fm == nil || len(fm.Live) == 0 {
 		return render.Classes{}
 	}
+	return probeAll(ctx, fm.Live, probeBudget, func(c context.Context, src render.Source) natsclient.Class {
+		switch {
+		case src.KV != nil:
+			return s.Probe.ProbeKV(c, s.NATS, src.KV.Bucket, src.KV.Key)
+		case src.OS != nil:
+			return s.Probe.ProbeOS(c, s.NATS, src.OS.Bucket, src.OS.Object)
+		case src.Req != nil:
+			return s.Probe.ProbeReq(c, s.NATS, src.Req.Subject)
+		}
+		return natsclient.ClassTransient
+	})
+}
 
+// probeAll runs probe in parallel for each source and returns a class
+// map keyed by source id. The wall-clock budget bounds total wait;
+// sources that don't classify in time are omitted (the renderer
+// treats absence as ClassTransient).
+//
+// The underlying nats.go calls have their own internal timeouts and
+// don't accept a ctx, so this budget bounds the time the HTTP handler
+// waits for results, not the lifetime of the probe goroutines (those
+// continue in the background until nats.go itself times out and
+// either succeed-but-discarded or write into the buffered results
+// channel that nobody reads).
+func probeAll(
+	ctx context.Context,
+	sources []render.Source,
+	budget time.Duration,
+	probe func(context.Context, render.Source) natsclient.Class,
+) render.Classes {
 	type result struct {
 		id  string
 		cls natsclient.Class
 	}
-	results := make(chan result, len(fm.Live))
-	for _, src := range fm.Live {
+	results := make(chan result, len(sources))
+	for _, src := range sources {
 		go func(src render.Source) {
-			var cls natsclient.Class
-			switch {
-			case src.KV != nil:
-				cls = s.Probe.ProbeKV(ctx, s.NATS, src.KV.Bucket, src.KV.Key)
-			case src.OS != nil:
-				cls = s.Probe.ProbeOS(ctx, s.NATS, src.OS.Bucket, src.OS.Object)
-			case src.Req != nil:
-				cls = s.Probe.ProbeReq(ctx, s.NATS, src.Req.Subject)
-			default:
-				cls = natsclient.ClassTransient
-			}
-			results <- result{id: src.ID, cls: cls}
+			results <- result{id: src.ID, cls: probe(ctx, src)}
 		}(src)
 	}
-
-	deadline := time.After(probeBudget)
-	out := make(render.Classes, len(fm.Live))
-	for range fm.Live {
+	deadline := time.After(budget)
+	out := make(render.Classes, len(sources))
+	for range sources {
 		select {
 		case r := <-results:
 			out[r.id] = r.cls
 		case <-deadline:
-			// Budget exhausted; remaining sources stay un-set.
-			// classFor() in the renderer treats absence as transient.
 			return out
 		case <-ctx.Done():
 			return out

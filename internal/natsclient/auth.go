@@ -31,32 +31,51 @@ type Auth struct {
 // Configured reports whether at least a URL is present.
 func (a Auth) Configured() bool { return a.URL != "" }
 
-// Options builds the nats.Option slice for this Auth. Returns an error
-// if a referenced credential file cannot be read or parsed.
+// Mode returns a one-word label for which credential path Options will
+// pick. Selection order:
 //
-// Selection order matches nats CLI behavior:
+//  1. creds (.creds JWT bundle)
+//  2. nkey (seed file)
+//  3. userpass (user + password)
+//  4. token (bearer)
+//  5. mtls (when TLS cert/key set without any of the above)
+//  6. anonymous
 //
-//  1. .creds file (operator-issued JWT bundle, common for decentralized auth)
-//  2. nkey seed file (signed challenge)
-//  3. user/password
-//  4. token
-//  5. anonymous (TLS-only or no auth)
-//
-// TLS settings layer on top of any of the above.
-func (a Auth) Options(name string) ([]nats.Option, error) {
-	opts := []nats.Option{nats.Name(name)}
+// Single source of truth: Options() switches on Mode() so the priority
+// can be unit-tested by inspecting Mode() alone.
+func (a Auth) Mode() string {
 	switch {
 	case a.Creds != "":
-		opts = append(opts, nats.UserCredentials(a.Creds))
+		return "creds"
 	case a.NKey != "":
+		return "nkey"
+	case a.User != "":
+		return "userpass"
+	case a.Token != "":
+		return "token"
+	case a.TLSCert != "" || a.TLSKey != "":
+		return "mtls"
+	}
+	return "anonymous"
+}
+
+// Options builds the nats.Option slice for this Auth. Returns an error
+// if a referenced credential file cannot be read or parsed. TLS
+// settings (including TLSFirst) layer on top of the auth mode.
+func (a Auth) Options(name string) ([]nats.Option, error) {
+	opts := []nats.Option{nats.Name(name)}
+	switch a.Mode() {
+	case "creds":
+		opts = append(opts, nats.UserCredentials(a.Creds))
+	case "nkey":
 		opt, err := nats.NkeyOptionFromSeed(a.NKey)
 		if err != nil {
 			return nil, fmt.Errorf("nkey: %w", err)
 		}
 		opts = append(opts, opt)
-	case a.User != "":
+	case "userpass":
 		opts = append(opts, nats.UserInfo(a.User, a.Password))
-	case a.Token != "":
+	case "token":
 		opts = append(opts, nats.Token(a.Token))
 	}
 	if a.TLSCert != "" || a.TLSKey != "" {
