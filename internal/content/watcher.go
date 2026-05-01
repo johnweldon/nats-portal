@@ -45,6 +45,12 @@ func NewWatcher(dir string) (*Watcher, error) {
 	return w, nil
 }
 
+// Active reports whether the watcher is actually watching a directory.
+// A no-op Watcher (built with NewWatcher("")) returns false; its
+// Subscribe channel never fires. Callers can use this to skip opening
+// long-lived SSE streams that would never produce events.
+func (w *Watcher) Active() bool { return w.fsw != nil }
+
 // Subscribe returns a channel that fires (with capacity 1) whenever the
 // watched directory changes. The channel is never closed; callers should
 // stop reading when their context cancels.

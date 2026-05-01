@@ -12,14 +12,13 @@ import (
 	"strings"
 )
 
-// pageWrapperPrefix wraps the rendered page body with site chrome.
-// site.js opens an SSE per declared source and live-updates bound spans.
-// /_/reload is also opened so saved override-dir edits trigger a reload.
-const pageWrapperPrefix = `<!doctype html>
+// pageWrapperHeadFmt is the part of the page chrome up to and including
+// <title>. Format args: title, optional `<meta name="np-reload" ...>`.
+const pageWrapperHeadFmt = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>%s</title>
+<title>%s</title>%s
 <link rel="stylesheet" href="/static/css/site.css">
 </head>
 <body>
@@ -35,6 +34,18 @@ const pageWrapperSuffix = `
 </body>
 </html>
 `
+
+// reloadMetaTag returns the marker site.js looks for to decide whether
+// to open the long-lived /_/reload SSE. We only emit it when the
+// watcher is actually watching something — otherwise every page would
+// hold a browser connection slot for an SSE that can never fire,
+// which on HTTP/1.1 burns one of the browser's 6 per-origin slots.
+func (s *Server) reloadMetaTag() string {
+	if s.Watcher != nil && s.Watcher.Active() {
+		return "\n<meta name=\"np-reload\" content=\"1\">"
+	}
+	return ""
+}
 
 // handlePage resolves a URL path to a markdown page, renders it, and
 // wraps it in the site shell. Reserved prefixes (`/_/`, `/static/`) are
@@ -86,7 +97,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	body := injectPageParam(out.HTML, "/"+strings.TrimPrefix(r.URL.Path, "/"))
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, pageWrapperPrefix, html.EscapeString(title))
+	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(title), s.reloadMetaTag())
 	_, _ = w.Write(body)
 	_, _ = w.Write([]byte(pageWrapperSuffix))
 }

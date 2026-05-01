@@ -12,6 +12,7 @@ import (
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 
+	r.Use(requestTiming)
 	r.Use(cspMiddleware)
 	r.Use(originCheck(s.ListenAt))
 

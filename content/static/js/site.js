@@ -78,6 +78,13 @@
 	}
 
 	function openReloadStream() {
+		// Only open the long-lived reload SSE when the server tells us
+		// it's actually watching a content directory. Otherwise we'd
+		// burn a browser HTTP/1.1 connection slot per page for an SSE
+		// that can never fire, which throttles real navigation.
+		if (!document.querySelector('meta[name="np-reload"]')) {
+			return;
+		}
 		var es = new EventSource("/_/reload");
 		es.addEventListener("reload", function () {
 			location.reload();

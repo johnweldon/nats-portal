@@ -3,7 +3,60 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"strings"
+	"time"
 )
+
+// requestTiming logs a line per request with method, path, status, and
+// duration. Long-lived streams (/_/reload, /_/sse) are skipped — their
+// "duration" is the browser tab's lifetime, which would just be noise.
+// Slow requests (>200ms) log at INFO; everything else at DEBUG so the
+// default log level stays quiet.
+func requestTiming(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_/sse") || strings.HasPrefix(r.URL.Path, "/_/reload") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		ww := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(ww, r)
+		dur := time.Since(start)
+		level := slog.LevelDebug
+		if dur > 200*time.Millisecond {
+			level = slog.LevelInfo
+		}
+		slog.Log(r.Context(), level, "request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", ww.status,
+			"duration_ms", dur.Milliseconds(),
+		)
+	})
+}
+
+// statusRecorder wraps a ResponseWriter to capture the response status
+// for logging. Forwards http.Flusher so SSE handlers downstream still
+// flush correctly.
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (s *statusRecorder) WriteHeader(status int) {
+	if !s.wroteHeader {
+		s.status = status
+		s.wroteHeader = true
+	}
+	s.ResponseWriter.WriteHeader(status)
+}
+
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
 
 // cspMiddleware applies a strict Content-Security-Policy. style-src needs
 // 'unsafe-inline' until chroma is switched to a class-only formatter (v2

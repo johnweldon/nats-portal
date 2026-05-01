@@ -110,7 +110,7 @@ func (s *Server) handleMountIndex(w http.ResponseWriter, r *http.Request, e *mou
 
 	body := mounts.RenderIndexHTML(page)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, pageWrapperPrefix, html.EscapeString(page.Title))
+	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(page.Title), s.reloadMetaTag())
 	_, _ = w.Write(body)
 	_, _ = w.Write([]byte(pageWrapperSuffix))
 }
@@ -158,7 +158,7 @@ func (s *Server) handleKVMountPage(w http.ResponseWriter, r *http.Request, e *mo
 		title = key
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprintf(w, pageWrapperPrefix, html.EscapeString(title))
+	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(title), s.reloadMetaTag())
 	_, _ = w.Write(out.HTML)
 	_, _ = w.Write([]byte(pageWrapperSuffix))
 }
@@ -208,7 +208,7 @@ func (s *Server) writeMountListError(w http.ResponseWriter, r *http.Request, err
 	case natsclient.ClassDenied:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprintf(w, pageWrapperPrefix, "Restricted")
+		fmt.Fprintf(w, pageWrapperHeadFmt, "Restricted", s.reloadMetaTag())
 		_, _ = w.Write([]byte(`<p><span class="badge badge-restricted">[restricted]</span> ` +
 			`This mount is not accessible with your current credentials.</p>`))
 		_, _ = w.Write([]byte(pageWrapperSuffix))
