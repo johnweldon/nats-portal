@@ -129,22 +129,32 @@ func runServe(args []string) int {
 	fmt.Fprintln(os.Stderr, "open this URL in your browser:")
 	fmt.Fprintln(os.Stderr, "  "+url)
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	httpsrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Wire the signal-cancelable context into every connection
+		// so SSE handlers select-ing on r.Context() exit immediately
+		// when the user hits Ctrl-C, instead of blocking httpsrv.Shutdown
+		// for the full grace timeout.
+		BaseContext: func(_ net.Listener) context.Context { return ctx },
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpsrv.Serve(ln) }()
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		fmt.Fprintln(os.Stderr, "shutting down…")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = httpsrv.Shutdown(shutdownCtx)
+		if err := httpsrv.Shutdown(shutdownCtx); err != nil {
+			// Graceful shutdown didn't complete in time. Force-close
+			// remaining connections so the binary exits promptly.
+			_ = httpsrv.Close()
+		}
 		return exitOK
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {

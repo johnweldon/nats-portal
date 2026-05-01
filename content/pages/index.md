@@ -25,7 +25,7 @@ configured) with live data from a NATS backend.
 ## Where to go next
 
 - [release-notes](/release-notes) — example page that exercises every
-  v1 shortcode (`kv-text`, `kv-show`, `os-link`, `req-form`).
+  v1 shortcode.
 - [about](/about) — what this is, how it's wired, and a cross-link to
   the authoring guide.
 

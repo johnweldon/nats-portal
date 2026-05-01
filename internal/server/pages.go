@@ -23,6 +23,11 @@ const pageWrapperPrefix = `<!doctype html>
 <link rel="stylesheet" href="/static/css/site.css">
 </head>
 <body>
+<nav class="site-nav">
+  <a href="/">home</a>
+  <a href="/about">about</a>
+  <a href="/release-notes">demo</a>
+</nav>
 `
 
 const pageWrapperSuffix = `

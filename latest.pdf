@@ -1,0 +1,260 @@
+---
+title: "Sandbox Separation, SCP Onboarding, Prod Consolidation"
+subtitle: "Shopmonkey Execution Plan"
+author: Synadia Communications
+date: \today
+version: "1.0"
+documenttype: "Customer Execution Plan"
+toc: true
+toc-depth: 2
+---
+
+## Executive summary
+
+Four phases, sequenced so each step validates the next.
+
+Phase 1 stands up a new sandbox cluster in us-central1, separate from prod.
+Phase 2 brings that sandbox under SCP management as a dry run for prod.
+Phase 3 imports the existing prod cluster into SCP in place: same
+operator, same JWTs, rolling restart, no data migration, no consumer
+recreation. Phase 4 consolidates prod from a 12-node stretch cluster
+across three regions to 7 nodes in us-central1 via peer-remove and
+peer-add, paced to your K8s fleet split timeline.
+
+The principle throughout: production stays where it is until we have
+exercised the import path on sandbox first.
+
+## Current state
+
+The production NATS cluster is a 12-node stretch across us-central1,
+us-east1, and us-west1 on GCP. All nodes are on NATS 2.12.7-syn after
+the 2026-04-17 rolling upgrade. The cluster carries production traffic
+on the `main` account and also currently hosts the `sandbox` and `edge`
+accounts inside the same operator. Sandbox co-residency on the prod
+cluster is the operational pain point the 2026-04-23 conversation
+focused on, alongside getting prod onto SCP so your IaC and Terraform
+automation can drive credentials and account state programmatically.
+
+Snapshot from the 2026-04-21 cluster audit:
+
+- 12 nodes, 3 GCP regions (us-central1, us-east1, us-west1), stretch topology with `unique_tag: region:` placement.
+- NATS 2.12.7-syn (rolling upgrade complete 2026-04-17).
+- Approximately 550 GiB unique JetStream data; approximately 1650 GiB replicated across the stretch.
+- Workload accounts on the prod cluster: `main`, `sandbox`, `edge`. Sandbox is co-resident on prod today.
+- Key streams: `dbchange` (217 GiB R3), `manifold_dbchange` mirror (217 GiB R3), `depot` (135 GiB R1), `KV_telnyx-phone-validation` (22.7 GiB, 83.6M subjects, R3).
+- Active operational workstreams: stalled-client and slow-consumer cleanup, ackAck timeout investigation (ticket #1845), JS API spike on `KV_telnyx` (ticket #1843), and a 2026-04-22 SEV1 on `manifold_dbchange` decode that resolved without customer-visible impact.
+
+## Phase 1: Sandbox split
+
+**Goal.** Stand up a new 3-node us-central1 sandbox cluster, move
+sandbox workloads onto it, and revoke the old sandbox account on prod
+after a clean soak.
+
+**Cluster shape:**
+
+\begin{center}
+
+| Property            | Value                                          |
+|---------------------|------------------------------------------------|
+| Nodes               | 3 in `us-central1` (zones a, b, c)             |
+| VM shape            | `t2d-standard-16` (16 vCPU, 64 GB)             |
+| Persistent mount    | 300 GiB at `/mnt/ngs`                          |
+| JetStream store cap | 285 GB                                         |
+| Replication         | R3 (parity with prod for perf comparison)      |
+| Island              | `sandbox`                                      |
+| JS domain           | `smsb`                                         |
+| Public DNS          | `nats-sandbox.shopmonkey.pub`                  |
+| Internal DNS        | `intnats-sandbox.shopmonkey.pub`               |
+
+\end{center}
+
+**Sequence:**
+
+| Step | Action                                                                                                | Validation gate                                                                                          |
+|------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
+| 1.0  | Confirm Open Items 1, 3, and 4 (operator approach, missing-JWT scope, KV `allow_direct` intent). Synadia regenerates the sandbox account JWT under the recovered operator signing key. | JWT loads cleanly under nsc; account scope confirmed.                                                    |
+| 1.1  | Synadia provisions the new cluster (stratus + ansible). DNS, certs, preload accounts, operator JWT.   | `nats server report jetstream` shows 3 healthy nodes; monitoring scraping; operator and SYS account visible. |
+| 1.2  | Sandbox application stack deploys to the new cluster URL in a staging environment. Streams created at app startup or via `nats stream add` to match the current sandbox-account stream set. | Empty streams exist with matching configs; sandbox app deploys clean.                                    |
+| 1.3  | Customer updates branch-based env tooling and load-test harness to point at the new sandbox cluster. Old sandbox account stays live on prod through this step. | 48h soak with zero sandbox-account subject traffic on the prod cluster.                                 |
+| 1.4  | Synadia revokes the old sandbox account JWT on prod. If Open Item 2 confirms decommission, also revoke `depot-r1-e31801`. | Prod account list no longer contains sandbox; no unexpected connection rejects.                          |
+
+**Customer-side prerequisites:**
+
+- Locate sandbox app config (cluster URL and credentials) for the cutover.
+- Identify the branch-based env tooling and load-test harness that need repointing.
+- Confirm whether `depot-r1-e31801` is decommission-safe (Open Item 2).
+
+**Synadia owner.** Synadia Operations team.
+
+**Success criteria.** Healthy new sandbox cluster; clean soak of
+sandbox-account traffic on prod; old sandbox account JWT revoked on
+prod with no client impact on the new sandbox cluster.
+
+**Rollback.** Through Step 1.3, point sandbox apps back at the old prod
+sandbox account; the old account is still live. After Step 1.4, re-issue
+the sandbox account JWT against the prod operator. Re-issue is
+non-destructive but any straggler client still pointed at prod will have
+been disconnected at the revoke and will need to reconnect once the JWT
+is reinstated.
+
+**Expected duration.** Customer-paced. Wall-clock time is dominated by
+the soak in step 1.3 and the customer-side app reconfiguration; the
+Synadia-side mechanical work is small in comparison.
+
+## Phase 2: Sandbox SCP import
+
+**Goal.** Bring the new sandbox cluster under SCP management. This is
+the dry run for the prod import in Phase 3.
+
+**Sequence:**
+
+| Step | Action                                                                                  | Validation gate                                                              |
+|------|-----------------------------------------------------------------------------------------|------------------------------------------------------------------------------|
+| 2.1  | Confirm SCP version (1.9.3 today; later if SCP releases before Phase 2) and operator-key access from the recovered nsc backup. | SCP operator page accessible; signing keys match stratus config.             |
+| 2.2  | Import operator and accounts into SCP using `synctl system import --all --users --js-domain smsb`. Rolling restart of sandbox nodes. | SCP dashboard shows operator and sandbox accounts; `nats account info` resolves via SCP for sandbox accounts. |
+| 2.3  | Document any manual cleanup or surprises. Update the prod runbook before Phase 3.       | Phase 3 runbook updated with any deltas; reviewed with Shopmonkey before Phase 3 begins. |
+
+**Customer-side prerequisites:** SCP tenant ready; operator key access
+available (already in the secret store).
+
+**Synadia owner.** Synadia Operations team.
+
+**Success criteria.** SCP dashboard shows the operator and sandbox
+accounts; sandbox traffic is unaffected by the rolling restart beyond
+expected reconnect.
+
+**Rollback.** SCP import is additive. If something misbehaves, revert
+server config to the file-based resolver and restart; operator and
+account state stay intact.
+
+**Expected duration.** A few days of active work plus buffer for findings.
+Gated on step 2.3 completing before Phase 3 begins.
+
+## Phase 3: Prod SCP import (in place)
+
+**Goal.** Bring the existing production cluster under SCP management
+without rebuilding it.
+
+**Approach.** No new cluster. The existing operator, the existing
+account JWTs, and the existing server instances stay in place. Servers
+pick up SCP-resolved JWTs on a rolling restart. Signing keys are
+expected to import 1:1, which we will verify in Phase 2. Assuming that
+holds, the WebSocket user-JWT generation flow keeps working: you can
+keep exporting signing keys from SCP for your existing provisioning
+flow until you switch over to the SCP API directly.
+
+**Sequence:**
+
+| Step | Action                                                                                                                                      | Validation gate                                                                                                                                 |
+|------|---------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| 3.1  | Apply Phase 2 findings to the prod runbook. Confirm WebSocket credential flow compatibility with SCP-resolved JWTs (signing keys, not mutated). Stage the rolling-restart maintenance window. Refresh monitoring (Surveyor 0.9.9) so cluster-leader metrics are available during the restart. | Runbook reviewed with Joel/Serhii; maintenance window scheduled with Shopmonkey on-call; monitoring refresh confirmed. |
+| 3.2  | Import operator and accounts into SCP using `synctl system import --all --users --js-domain sm`. Rolling restart in this order: us-east1, then us-west1, then us-central1 (last because byte-leadership is concentrated there). | All prod nodes consuming SCP-resolved JWTs. Client reconnect activity expected per node; leader-election windows during the restart are expected; sustained stream unavailability is not. |
+| 3.3  | Validate SCP dashboard against prod. Confirm IaC and Terraform automation can consume the SCP API.                                          | Smoke test against at least one prod account passes.                                                                                            |
+
+**Customer-side prerequisites:**
+
+- Confirm the WebSocket user-JWT signing process does not mutate signing keys.
+- Coordinate the rolling-restart maintenance window.
+
+**Synadia owner.** Synadia Operations team.
+
+**Success criteria.** All 12 prod nodes resolving JWTs through SCP; IaC
+smoke test green; expected reconnect activity during rolling restart, with
+brief leader-election windows possible per node and no sustained outage.
+
+**Rollback.** Revert servers to the file-based resolver and restart.
+No data migration is involved, so rollback is cluster-state-safe and
+non-destructive.
+
+**Expected duration.** Preparation paced by applying Phase 2 findings;
+the rolling restart itself is minutes per node within the maintenance
+window.
+
+## Phase 4: Prod consolidation (stretch to single region)
+
+**Goal.** Reduce production from 12 nodes across 3 regions to 7 nodes
+in us-central1.
+
+**Approach.** Capacity goes in first (us-central1 scales from 4 to 7
+nodes), then peer-remove the us-east1 nodes one at a time, then
+peer-remove the us-west1 nodes. Before the last region drains, the
+cluster transitions from stretch-mode (one logical cluster spanning
+regions) to single-region mode. This transition changes the JetStream
+placement constraint from region-aware to zone-aware (Open Item 6
+confirms the switch) so R3 streams retain intra-zone HA, and adjusts
+the cluster's internal routing topology accordingly. Concretely,
+gateway routes between regions are removed and inter-node routing
+collapses to within-region only. The transition mechanics are
+Synadia-side; we will stage them so the cluster identity stays
+continuous through the change.
+
+**Sequence:**
+
+| Step | Action                                                                                                                                                      | Validation gate                                                                            |
+|------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
+| 4.0  | Fresh audit-gather baseline. Confirm `depot` (R1, 135 GiB) and `task` (R1) handling: accept R1 risk through the migration, or promote to R3 first (Open Item 5). | Baseline captured; R1 decisions recorded.                                                  |
+| 4.1  | Scale us-central1 shard from 4 to 7 nodes. JetStream re-stripes automatically with `unique_tag: region:` still active.                                       | New us-central1 nodes green and joined to the meta cluster; JetStream begins re-striping onto the new nodes. |
+| 4.2  | Drain and peer-remove us-east1 nodes one at a time, reverse index order.                                                                                    | Per node: JS API latency stays within baseline; no sustained stream unavailability during the remove window. |
+| 4.3  | Transition the cluster from stretch-mode to single-region mode (placement constraint becomes zone-aware; routing topology adjusts to within-region). Drain and peer-remove us-west1 nodes one at a time.                          | Transition applied without cluster-identity break; per node: same gates as 4.2.    |
+| 4.4  | Post-consolidation audit-gather. Final topology: 7 nodes in us-central1 with zone-aware HA.                                                                 | Baseline comparison shows no regression.                                                   |
+
+**Customer-side prerequisites:** K8s fleet split far enough along that
+prod traffic can absorb per-node peer swaps without compounding with a
+K8s-side migration.
+
+**Synadia owner.** Synadia Operations team.
+
+**Success criteria.** 7 nodes in us-central1 with zone-aware HA, no
+regression on JS API latency or stream availability.
+
+**Rollback.** Each peer-remove step is reversible by peer-add. If we
+hit a blocker mid-phase, we stop at that node and leave the cluster in
+a larger-than-7-node steady state until the issue is resolved.
+
+**Expected duration.** Customer-paced by your K8s fleet split calendar
+and per-node verification windows. Each peer-remove is staged with
+explicit gates (4.2, 4.3, 4.4); progression rate is set by Operations
+bandwidth slotting around other commitments. Maintenance windows are
+needed only for the final node shutdowns.
+
+## Open items for customer confirmation
+
+The five items below are open decisions; each phase also has
+customer-side prerequisites listed inline in that phase's section
+(locating sandbox app config, the WebSocket credential-flow check,
+maintenance-window coordination, and K8s fleet split readiness).
+
+| #   | Item                                              | Detail                                                                                                                                          | Recommendation                                                                                                                                                                          | Decide by                                |
+|-----|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------|
+| 1   | Sandbox operator approach                         | Re-use the existing prod operator on the new sandbox cluster, vs provision a fresh operator + SYS account.                                      | Re-use the existing prod operator. Phase 2 then exercises the exact import path Phase 3 will run on prod. Option B (new operator) is available if you want true isolation; the tradeoff is that Phase 2 stops being a 1:1 dry run for prod. | Before Phase 1 start                      |
+| 2   | `depot-r1-e31801` account disposition             | 9 empty streams, 0 consumers, 0 data. Naming suggests a prior depot R1 migration tenant.                                                        | Retire as part of Phase 1.4 if confirmed decommission-safe.                                                                                                                             | Before Phase 1.4                         |
+| 3   | nsc backup gap scope                              | The original sandbox account JWT is missing from the recovered nsc backup. We want to confirm whether any other account JWTs are also missing.   | Synadia will rebuild any missing account JWTs under the recovered operator signing key. We need the precise scope first.                                                                | Before Phase 1 cluster spin-up           |
+| 4   | `KV_telnyx-phone-validation` `allow_direct` state | The 2026-04-21 audit shows `allow_direct=true` on the prod stream. The original ticket #1843 analysis had it as disabled. We want to confirm current intent. | Confirm the current state and intent. Phase 1 sandbox config will match the confirmed prod state.                                                                                       | Before Phase 1 cluster config            |
+| 5   | `depot` and `task` R1 handling for Phase 4        | `depot` (135 GiB R1) and `task` (R1) carry single-node blast radius today.                                                                      | Decide before Phase 4.0 baseline whether to accept R1 risk through the migration or promote to R3.                                                                                      | Before Phase 4.0                         |
+| 6   | `unique_tag` switch from `region:` to `zone:` for Phase 4 | Phase 4 changes the JetStream placement constraint from region-aware to zone-aware as the cluster transitions to single region. | Confirm switch with Synadia SE before Phase 4 step 4.3.                                                                                                                                 | Before Phase 4 step 4.3                  |
+
+## Risks and mitigations
+
+| Risk                                                                                              | Mitigation                                                                                                                                                                                                |
+|---------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Production stability through phase sequencing                                                     | Phase 1 and 2 land on the new sandbox cluster, no prod surface change. Phase 3 is in-place rolling restart with rollback to the file-based resolver. Phase 4 is per-node peer-remove with per-step reversibility. |
+| Stalled-client and slow-consumer cleanup is in flight at migration start                          | Phase 3 is in-place; consumers are not recreated, so cleanup work continues in parallel without blocking the import.                                                                                      |
+| Sandbox account JWT rebuild                                                                       | Operator signing key was recovered, so rebuild is mechanical and Synadia-side. Gated on Open Item 3 (confirming the precise scope of missing JWTs).                                                       |
+| Hot-node load on `gcp-uscentral1-natscj1-1` from KV subject-tree footprint                        | The hot-node signature is dominated by client-I/O volume and follower-replica subject-tree cost on high-cardinality KV streams. Single-region consolidation reduces follower-replica spread (12 replicas to 7) and removes the cross-region traffic component. Phase 4 design assumes Open Item 4 confirms the current `allow_direct=true` state. |
+
+## Timeline
+
+| Phase                              | Window                                                       | Notes                                                                          |
+|------------------------------------|--------------------------------------------------------------|--------------------------------------------------------------------------------|
+| Phase 1: Sandbox split             | Customer-paced                                               | Wall-clock dominated by 48h zero-traffic soak + customer app reconfig          |
+| Phase 2: Sandbox SCP import        | Following Phase 1; gated on findings doc                     | Dry run for Phase 3                                                            |
+| Phase 3: Prod SCP import           | Customer-paced; following Phase 2                            | Gated on Phase 2 findings and Shopmonkey-side credential-flow confirmation     |
+| Phase 4: Prod consolidation        | Customer-paced; paced by Operations bandwidth and K8s fleet split readiness | Per-node gates between peer-removes; maintenance windows only for shutdowns    |
+
+## Next steps
+
+To start Phase 1 we need confirmations on Open Items 1-4. Open Item 5
+can wait until the Phase 4 baseline; Open Item 6 can wait until before
+Phase 4 step 4.3. We propose a 30-minute call to walk the open items
+and lock in the Phase 1 kickoff date.
+

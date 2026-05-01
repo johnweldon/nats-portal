@@ -39,8 +39,8 @@ of the site keeps working.
 
 ## Trust model in one paragraph
 
-Author markdown is sanitized: `<script>`, `data-*` attributes, and
-`on*` event handlers are stripped before rendering. Reactivity is
+Author markdown is sanitized: script tags, `data-*` attributes, and
+inline event handlers are stripped before rendering. Reactivity is
 introduced only through *renderer-emitted shortcodes* whose output
 bypasses the sanitizer via per-render unguessable placeholders. This
 means a malicious KV writer can't turn a stored page into a code
@@ -48,20 +48,27 @@ execution surface in your browser, even if they control the bucket.
 
 ## Authoring your own pages
 
-See **`docs/AUTHORING.md`** in the repository for the full frontmatter
-schema and shortcode reference. The short version:
+The short version of the workflow:
 
-1. Run `./site init ./content` (when implemented) to extract this
-   default site to disk.
-2. Edit `content/pages/*.md` — the layered FS picks up your overrides
-   automatically (with `fsnotify`-driven hot reload to your browser).
-3. Declare NATS sources in YAML frontmatter under `live:` and reference
-   them from shortcodes (`{{kv-text id="..." path="..."}}`,
-   `{{os-link id="..."}}`, `{{req-form id="..." fields="..."}}`).
-4. Save the file; your tab reloads.
+1. Run the binary's `init` subcommand to extract this default site to
+   disk (when implemented), or just create your own `./content/pages/`
+   tree alongside the binary.
+2. Edit any `.md` file under `pages/`. The layered FS picks up
+   overrides automatically, with fsnotify-driven hot reload — your
+   open browser tab refreshes when you save.
+3. To bind page content to NATS data, declare sources in the page's
+   YAML frontmatter under `live:` and reference each source by `id`
+   from a shortcode. Two shortcodes ship in v1: one binds an inline
+   span to a KV value, and one renders a download link to an Object
+   Store object. See the [demo page](/release-notes) for working
+   examples plus the seed commands you can run to make them live.
+
+For the full schema, shortcode reference, and do/don't list, see
+**`docs/AUTHORING.md`** in the repository.
 
 ## Configuring dynamic mounts
 
-To expose a whole NATS KV bucket as a tree of pages, or an Object Store
-bucket as a downloads index, drop a `content/sources.yaml` next to your
-pages. See **`docs/SOURCES.md`** for the schema and examples.
+To expose a whole NATS KV bucket as a tree of pages, or an Object
+Store bucket as a downloads index, drop a `content/sources.yaml` next
+to your pages. The schema and worked examples live in
+**`docs/SOURCES.md`** in the repository.

@@ -6,10 +6,6 @@ live:
     kv:
       bucket: docs
       key: release-notes
-  - id: alerts
-    kv:
-      bucket: docs
-      key: active-alert
   - id: pdf
     os:
       bucket: artifacts
@@ -51,15 +47,6 @@ nats kv put docs release-notes '{"version":"1.4.2","updated":"2026-04-30"}'
 After running this, refresh the page; the badge becomes the live
 version, and any subsequent `nats kv put docs release-notes ...` will
 update the page in real time over SSE.
-
-## kv-show — toggle visibility from a KV signal
-
-{{kv-show id="alerts" path="active"}}**Heads up:** there's an active
-service alert.
-
-```sh
-nats kv put docs active-alert '{"active":true,"message":"Routine maintenance"}'
-```
 
 ## os-link — download an Object Store object
 

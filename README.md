@@ -76,7 +76,7 @@ schema and shortcode reference.
 ### Project status
 
 v1 ships with: static markdown pages, frontmatter `live:` over KV / OS
-/ req-reply, shortcodes (`kv-text`, `kv-show`, `os-link`, `req-form`),
+/ req-reply, shortcodes (`kv-text`, `os-link`, `req-form`),
 SSE-driven KV updates, OS downloads, request/reply form submission,
 dynamic mounts (KV-as-pages, OS-as-downloads), generated index pages
 with strict key allow-listing, hot reload via fsnotify, single-binary

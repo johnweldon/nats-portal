@@ -59,12 +59,12 @@ type ShortcodeRegistry struct {
 	handlers map[string]ShortcodeHandler
 }
 
-// NewShortcodeRegistry returns the v1 registry: kv-text, kv-show,
-// os-link, req-form.
+// NewShortcodeRegistry returns the v1 registry: kv-text, os-link,
+// req-form. (kv-show is deferred to v2 since the v1 inline-only
+// shortcode model can't usefully wrap visible content.)
 func NewShortcodeRegistry() *ShortcodeRegistry {
 	r := &ShortcodeRegistry{handlers: map[string]ShortcodeHandler{}}
 	r.Register("kv-text", kvTextShortcode)
-	r.Register("kv-show", kvShowShortcode)
 	r.Register("os-link", osLinkShortcode)
 	r.Register("req-form", reqFormShortcode)
 	return r
@@ -206,21 +206,6 @@ func kvTextShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cla
 	}
 	return fmt.Sprintf(
 		`<span data-text="%s"></span>`,
-		signalRef(args["id"], args["path"]),
-	), nil
-}
-
-// kvShowShortcode renders a span whose visibility is bound to truthiness
-// of a KV signal. Usage: {{kv-show id="alert" path="active"}}
-func kvShowShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
-	if _, err := requireSource(args, fm, "kv"); err != nil {
-		return "", err
-	}
-	if cls != natsclient.ClassOK {
-		return statusBadge(args["id"], cls), nil
-	}
-	return fmt.Sprintf(
-		`<span data-show="%s"></span>`,
 		signalRef(args["id"], args["path"]),
 	), nil
 }

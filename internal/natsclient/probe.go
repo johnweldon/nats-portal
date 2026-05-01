@@ -16,14 +16,17 @@ type Prober interface {
 
 // ProbeCache caches probe results for the lifetime of a launch.
 //
-// We cache only ok / denied / missing because those are stable for the
-// duration of a single -creds invocation: a NATS user JWT cannot suddenly
-// gain permissions or have a key spring into existence (it can disappear
-// — but a now-missing key was missing the moment we probed; the cache
-// staying "ok" until the next launch is the conservative answer).
+// Cache policy:
 //
-// ClassTransient is never cached: the connection might be reconnecting,
-// in which case the next render should re-probe.
+//   - ClassOK / ClassDenied are cached. The user's NATS perms don't
+//     change mid-launch (the JWT/nkey is fixed) and a key/object/
+//     subject the user can read remains readable.
+//   - ClassMissing is NOT cached. A KV key, OS object, or responder
+//     can come into existence after the binary starts -- a user
+//     seeding a bucket while the binary runs would otherwise see
+//     stale "missing" badges until they restart.
+//   - ClassTransient is NOT cached. The connection might be
+//     reconnecting, in which case the next render should re-probe.
 type ProbeCache struct {
 	mu      sync.Mutex
 	results map[string]Class
@@ -42,9 +45,10 @@ func (c *ProbeCache) Lookup(key string) (Class, bool) {
 	return cls, ok
 }
 
-// store records a result if it's worth caching.
+// store records a result if it's worth caching. Only ClassOK and
+// ClassDenied are cached; missing/transient re-probe each render.
 func (c *ProbeCache) store(key string, cls Class) {
-	if cls == ClassTransient {
+	if cls != ClassOK && cls != ClassDenied {
 		return
 	}
 	c.mu.Lock()

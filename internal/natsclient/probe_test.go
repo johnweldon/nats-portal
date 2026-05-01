@@ -27,13 +27,13 @@ func (f *fakeProber) ReqProbe(_ context.Context, _ string) Class {
 }
 
 func TestProbeCacheCachesStableClasses(t *testing.T) {
+	// Only ok and denied are stable for the launch.
 	cases := []struct {
 		name string
 		cls  Class
 	}{
 		{"ok", ClassOK},
 		{"denied", ClassDenied},
-		{"missing", ClassMissing},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,15 +50,47 @@ func TestProbeCacheCachesStableClasses(t *testing.T) {
 	}
 }
 
-func TestProbeCacheDoesNotCacheTransient(t *testing.T) {
-	c := NewProbeCache()
-	f := &fakeProber{kvResp: ClassTransient}
-	ctx := context.Background()
-	for range 3 {
-		_ = c.ProbeKV(ctx, f, "b", "k")
+func TestProbeCacheReprobesMutableClasses(t *testing.T) {
+	// missing and transient are NOT cached: the underlying state can
+	// change during the launch (a KV key gets seeded, a connection
+	// reconnects).
+	cases := []struct {
+		name string
+		cls  Class
+	}{
+		{"missing", ClassMissing},
+		{"transient", ClassTransient},
 	}
-	if got := f.kvCalls.Load(); got != 3 {
-		t.Errorf("transient should re-probe; calls = %d, want 3", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := NewProbeCache()
+			f := &fakeProber{kvResp: tc.cls}
+			ctx := context.Background()
+			for range 3 {
+				_ = c.ProbeKV(ctx, f, "b", "k")
+			}
+			if got := f.kvCalls.Load(); got != 3 {
+				t.Errorf("%s should re-probe; calls = %d, want 3", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestProbeCacheTransitionsMissingToOK(t *testing.T) {
+	// The realistic user scenario: page first rendered before the user
+	// seeded the KV key (probe = missing), then user seeds and reloads
+	// (probe should now return ok, not the cached missing).
+	c := NewProbeCache()
+	f := &fakeProber{kvResp: ClassMissing}
+	ctx := context.Background()
+
+	if got := c.ProbeKV(ctx, f, "b", "k"); got != ClassMissing {
+		t.Fatalf("first probe = %q, want missing", got)
+	}
+	// User seeds the key; the prober now reports ok.
+	f.kvResp = ClassOK
+	if got := c.ProbeKV(ctx, f, "b", "k"); got != ClassOK {
+		t.Errorf("after seeding, probe = %q, want ok (missing must not be cached)", got)
 	}
 }
 

@@ -65,9 +65,13 @@ Syntax: `{{name attr="value" attr2=value2}}`
 | Shortcode  | Purpose                                  | Required attrs       | Source kind |
 | ---------- | ---------------------------------------- | -------------------- | ----------- |
 | `kv-text`  | Bind a span's text to a KV value         | `id`                 | `kv`        |
-| `kv-show`  | Show/hide based on KV truthiness         | `id`                 | `kv`        |
 | `os-link`  | Render a download link to an OS object   | `id`                 | `os`        |
 | `req-form` | Render a form that POSTs to a NATS subject | `id`, `fields`     | `req`       |
+
+> **Reserved for v2:** a `kv-show` shortcode that toggles surrounding
+> content visibility. v1's inline-only shortcode model can't usefully
+> wrap a body, so the feature is held until block-form shortcodes
+> land.
 
 ### kv-text
 
@@ -81,20 +85,6 @@ last updated {{kv-text id="notes" path="updated"}}.
 If the KV value parses as JSON, `path` does dotted-path lookup
 (`updated`, `summary.text`). Otherwise the whole value is shown as
 text. Without `path`, the entire raw value is shown.
-
-### kv-show
-
-Toggle visibility of an inline span based on the truthiness of a KV
-field. `path` works the same as `kv-text`.
-
-```markdown
-{{kv-show id="alerts" path="active"}}**Heads up:** there's an active
-service alert.
-```
-
-The shortcode emits an empty span; surrounding markdown is what's
-visibly toggled. The element follows the span via CSS sibling
-selectors when shown.
 
 ### os-link
 
@@ -152,8 +142,8 @@ This gives readers an explicit signal about why a binding isn't live.
 
 - Keep `id` values short and stable (`notes`, `pdf`, `search`); they
   appear in URLs and Datastar-style bindings.
-- Use `path` to extract JSON fields for `kv-text` / `kv-show` rather
-  than storing pre-formatted strings in KV.
+- Use `path` to extract JSON fields for `kv-text` rather than storing
+  pre-formatted strings in KV.
 - Use `os-link` with a `label` that describes the file, not just its
   filename.
 
