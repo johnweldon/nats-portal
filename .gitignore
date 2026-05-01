@@ -2,3 +2,7 @@ site
 *.test
 *.out
 .DS_Store
+
+# Local seed artifacts (created by users running the demo seed
+# commands at the project root). Shouldn't be committed.
+*.pdf
