@@ -84,9 +84,51 @@
 		});
 	}
 
+	// Intercept form submit on req-form shortcodes: POST as
+	// multipart/form-data to the form's action URL, render the
+	// responder's reply into a sibling <pre class="req-result">.
+	// Without this handler the form would do a default GET to the
+	// current page, which is not what anyone wants.
+	function wireReqForms() {
+		document.querySelectorAll("form.req-form").forEach(function (form) {
+			form.addEventListener("submit", function (e) {
+				e.preventDefault();
+				var fd = new FormData(form);
+				fetch(form.action, {
+					method: "POST",
+					body: fd,
+					credentials: "same-origin",
+				})
+					.then(function (r) {
+						return r.text().then(function (txt) {
+							return { ok: r.ok, status: r.status, body: txt };
+						});
+					})
+					.then(function (res) {
+						var out = form.parentNode.querySelector(
+							'pre.req-result[data-for="' + form.action + '"]'
+						);
+						if (!out) {
+							out = document.createElement("pre");
+							out.className = "req-result";
+							out.setAttribute("data-for", form.action);
+							form.parentNode.insertBefore(out, form.nextSibling);
+						}
+						out.textContent = res.ok
+							? res.body
+							: "[" + res.status + "] " + res.body;
+					})
+					.catch(function (err) {
+						console.error("req-form submit:", err);
+					});
+			});
+		});
+	}
+
 	function init() {
 		collectIDs().forEach(openValueStream);
 		openReloadStream();
+		wireReqForms();
 	}
 
 	if (document.readyState === "loading") {

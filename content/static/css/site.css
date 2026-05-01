@@ -64,3 +64,21 @@ body {
 	content: "\2913 ";
 	margin-right: 0.25em;
 }
+
+form.req-form {
+	display: inline-flex;
+	gap: 0.5rem;
+	align-items: baseline;
+	margin: 0.25rem 0;
+}
+
+pre.req-result {
+	background: #f4f4f4;
+	border: 1px solid #d0d0d0;
+	border-radius: 0.25em;
+	padding: 0.5rem 0.75rem;
+	overflow-x: auto;
+	font-size: 0.9em;
+	white-space: pre-wrap;
+	word-break: break-word;
+}

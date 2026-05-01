@@ -165,14 +165,20 @@ live:
 	out, holders, _ := r.Expand(body, fm, allOK(fm))
 	final := Substitute(out, holders)
 	s := string(final)
-	if !strings.Contains(s, `data-on-submit="@post('/_/req?id=search')"`) {
-		t.Errorf("missing submit binding: %s", s)
+	if !strings.Contains(s, `method="post"`) {
+		t.Errorf("missing method=post: %s", s)
+	}
+	if !strings.Contains(s, `action="/_/req?id=search"`) {
+		t.Errorf("missing action URL: %s", s)
 	}
 	if !strings.Contains(s, `<input name="q"`) {
 		t.Errorf("missing input: %s", s)
 	}
 	if !strings.Contains(s, `>Go<`) {
 		t.Errorf("missing submit label: %s", s)
+	}
+	if strings.Contains(s, `data-on-submit`) || strings.Contains(s, `data-bind-`) {
+		t.Errorf("v1 form should not emit Datastar bindings: %s", s)
 	}
 }
 

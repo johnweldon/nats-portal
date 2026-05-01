@@ -54,7 +54,9 @@ update the page in real time over SSE.
 
 ```sh
 nats obj add artifacts
-nats obj put artifacts latest.pdf ./release-notes.pdf
+nats obj put artifacts ./latest.pdf            # uses the file's basename as the object name
+# or, to put a file under a different object name:
+nats obj put artifacts ./release-notes.pdf --name latest.pdf
 ```
 
 ## req-form — submit a request/reply form

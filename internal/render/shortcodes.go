@@ -235,8 +235,13 @@ func osLinkShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cla
 	), nil
 }
 
-// reqFormShortcode renders a tiny Datastar-bound form for invoking a
-// request/reply subject. Usage: {{req-form id="search" fields="q" submit="Search"}}
+// reqFormShortcode renders a real HTML form whose submit is intercepted
+// by site.js: the JS POSTs as multipart/form-data to the action URL,
+// then renders the responder's reply into a sibling <pre>. The page
+// handler injects `page=<urlpath>&` into the action URL at render time
+// (see internal/server/pages.go injectPageParam).
+//
+// Usage: {{req-form id="search" fields="q" submit="Search"}}
 func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
 	if _, err := requireSource(args, fm, "req"); err != nil {
 		return "", err
@@ -251,7 +256,7 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cl
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b,
-		`<form class="req-form" data-on-submit="@post('/_/req?id=%s')">`,
+		`<form class="req-form" method="post" action="/_/req?id=%s">`,
 		html.EscapeString(args["id"]),
 	)
 	for _, f := range fields {
@@ -260,8 +265,8 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cl
 			continue
 		}
 		fmt.Fprintf(&b,
-			`<label>%s <input name="%s" data-bind-%s></label>`,
-			html.EscapeString(f), html.EscapeString(f), html.EscapeString(f),
+			`<label>%s <input name="%s"></label>`,
+			html.EscapeString(f), html.EscapeString(f),
 		)
 	}
 	fmt.Fprintf(&b, `<button type="submit">%s</button></form>`, html.EscapeString(submit))

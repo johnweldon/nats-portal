@@ -116,13 +116,13 @@ live:
 func TestInjectPageParamRewrites(t *testing.T) {
 	in := []byte(
 		`<a href="/_/dl?id=pdf">Get</a>` +
-			`<form data-on-submit="@post('/_/req?id=search')"></form>`,
+			`<form method="post" action="/_/req?id=search"></form>`,
 	)
 	got := string(injectPageParam(in, "/foo/bar"))
 	if !strings.Contains(got, `href="/_/dl?page=%2Ffoo%2Fbar&id=pdf"`) {
 		t.Errorf("dl URL not rewritten: %s", got)
 	}
-	if !strings.Contains(got, `data-on-submit="@post('/_/req?page=%2Ffoo%2Fbar&id=search')"`) {
+	if !strings.Contains(got, `action="/_/req?page=%2Ffoo%2Fbar&id=search"`) {
 		t.Errorf("req URL not rewritten: %s", got)
 	}
 }

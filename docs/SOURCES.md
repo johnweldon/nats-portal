@@ -112,7 +112,9 @@ Seed:
 
 ```sh
 nats obj add documents
-nats obj put documents handbook.pdf ./handbook.pdf
+nats obj put documents ./handbook.pdf
+# Use --name to give the object a name different from the source file:
+# nats obj put documents ./local.pdf --name handbook.pdf
 ```
 
 `/docs/` lists object name + size; `/docs/handbook.pdf` streams the

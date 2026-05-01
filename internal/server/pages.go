@@ -100,7 +100,7 @@ func injectPageParam(htmlBytes []byte, pagePath string) []byte {
 	enc := url.QueryEscape(pagePath)
 	rewrites := [][2][]byte{
 		{[]byte(`href="/_/dl?id=`), []byte(`href="/_/dl?page=` + enc + `&id=`)},
-		{[]byte(`@post('/_/req?id=`), []byte(`@post('/_/req?page=` + enc + `&id=`)},
+		{[]byte(`action="/_/req?id=`), []byte(`action="/_/req?page=` + enc + `&id=`)},
 	}
 	out := htmlBytes
 	for _, r := range rewrites {
