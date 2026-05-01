@@ -10,8 +10,10 @@ import (
 // requestTiming logs a line per request with method, path, status, and
 // duration. Long-lived streams (/_/reload, /_/sse) are skipped — their
 // "duration" is the browser tab's lifetime, which would just be noise.
-// Slow requests (>200ms) log at INFO; everything else at DEBUG so the
-// default log level stays quiet.
+// Every non-stream request logs at INFO regardless of duration, so an
+// observer can see the request even if it was fast (the absence of a
+// log line is itself a useful signal: it means the slowness is on the
+// browser/network side, not server-side).
 func requestTiming(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/_/sse") || strings.HasPrefix(r.URL.Path, "/_/reload") {
@@ -21,16 +23,11 @@ func requestTiming(next http.Handler) http.Handler {
 		start := time.Now()
 		ww := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(ww, r)
-		dur := time.Since(start)
-		level := slog.LevelDebug
-		if dur > 200*time.Millisecond {
-			level = slog.LevelInfo
-		}
-		slog.Log(r.Context(), level, "request",
+		slog.Info("request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", ww.status,
-			"duration_ms", dur.Milliseconds(),
+			"duration_ms", time.Since(start).Milliseconds(),
 		)
 	})
 }

@@ -14,6 +14,35 @@ import (
 // fsync) into a single broadcast.
 const debounceWindow = 200 * time.Millisecond
 
+// interestingExt is the extension allow-list for content changes that
+// should trigger a browser reload. Editor temp files (.swp, ~), OS
+// metadata (.DS_Store), and unrelated tooling artifacts are filtered
+// out so spurious events don't reload the user's open tab mid-click.
+var interestingExt = map[string]bool{
+	".md":   true,
+	".html": true,
+	".tmpl": true,
+	".yaml": true,
+	".yml":  true,
+	".css":  true,
+	".js":   true,
+	".png":  true,
+	".jpg":  true,
+	".jpeg": true,
+	".svg":  true,
+}
+
+func isInteresting(path string) bool {
+	base := filepath.Base(path)
+	if base == "" || base[0] == '.' {
+		return false // hidden / .DS_Store / .swp / .git/...
+	}
+	if base[len(base)-1] == '~' {
+		return false // emacs / vim backup files
+	}
+	return interestingExt[filepath.Ext(base)]
+}
+
 // Watcher fans fsnotify events out to N subscribers as a single
 // "something changed" signal. Subscribers receive on a buffered channel;
 // a slow subscriber drops the signal rather than blocking the broadcast.
@@ -85,10 +114,15 @@ func (w *Watcher) run() {
 				timer.Stop()
 			}
 			return
-		case _, ok := <-w.fsw.Events:
+		case ev, ok := <-w.fsw.Events:
 			if !ok {
 				return
 			}
+			if !isInteresting(ev.Name) {
+				slog.Debug("watcher: ignored event", "path", ev.Name, "op", ev.Op.String())
+				continue
+			}
+			slog.Debug("watcher: event", "path", ev.Name, "op", ev.Op.String())
 			if timer == nil {
 				timer = time.AfterFunc(debounceWindow, w.broadcast)
 			} else {
