@@ -1,0 +1,18 @@
+{{/* Default per-mount index template. Overridable per-mount via indexTemplate. */}}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>{{.Title}}</title>
+	<link rel="stylesheet" href="/static/css/site.css">
+</head>
+<body>
+	<h1>{{.Title}}</h1>
+	{{if .Truncated}}<p><em>Showing first {{.Shown}} of {{.Total}} items.</em></p>{{end}}
+	<ul>
+	{{range .Items}}
+		<li><a href="{{.URL}}">{{.Label}}</a>{{with .Note}} <small>{{.}}</small>{{end}}</li>
+	{{end}}
+	</ul>
+</body>
+</html>
