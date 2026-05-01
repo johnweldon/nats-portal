@@ -6,3 +6,33 @@ body {
 	line-height: 1.5;
 	color: #222;
 }
+
+.badge {
+	display: inline-block;
+	padding: 0 0.4em;
+	font-size: 0.85em;
+	border-radius: 0.25em;
+	border: 1px solid currentColor;
+	color: #555;
+	background: #f4f4f4;
+}
+
+.badge-restricted {
+	color: #8b0000;
+	background: #fde8e8;
+}
+
+.badge-unavailable {
+	color: #6b6b00;
+	background: #fef9c3;
+}
+
+.badge-reconnecting {
+	color: #003a8c;
+	background: #e0ecff;
+}
+
+.os-link::before {
+	content: "\2913 ";
+	margin-right: 0.25em;
+}

@@ -1,30 +1,32 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"html"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
-// pageWrapperHTML wraps the rendered page body with site chrome.
-// Datastar is loaded for future SSE-driven reactivity; without it the
-// shortcode-emitted bindings simply remain inert.
+// pageWrapperPrefix wraps the rendered page body with site chrome.
+// site.js opens an SSE per declared source and live-updates bound spans.
+// /_/reload is also opened so saved override-dir edits trigger a reload.
 const pageWrapperPrefix = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>%s</title>
 <link rel="stylesheet" href="/static/css/site.css">
-<script type="module" src="/static/js/datastar.js"></script>
 </head>
 <body>
 `
 
 const pageWrapperSuffix = `
+<script src="/static/js/site.js"></script>
 </body>
 </html>
 `
@@ -56,7 +58,8 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out, err := s.Renderer.Render(src)
+	classes := s.classify(r.Context(), src)
+	out, err := s.Renderer.Render(src, classes)
 	if err != nil {
 		slog.Error("page render", "path", fsPath, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -70,10 +73,30 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 			title = "nats-portal"
 		}
 	}
+	body := injectPageParam(out.HTML, "/"+strings.TrimPrefix(r.URL.Path, "/"))
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, pageWrapperPrefix, html.EscapeString(title))
-	_, _ = w.Write(out.HTML)
+	_, _ = w.Write(body)
 	_, _ = w.Write([]byte(pageWrapperSuffix))
+}
+
+// injectPageParam rewrites shortcode-emitted endpoint URLs to include
+// the current page's URL path. Shortcodes don't know which page they're
+// being rendered for, so they emit URLs like `/_/dl?id=pdf`; the page
+// handler injects `page=<urlpath>&` here so SSE/download/req handlers
+// can resolve (page, id) against the page's frontmatter at request time.
+func injectPageParam(htmlBytes []byte, pagePath string) []byte {
+	enc := url.QueryEscape(pagePath)
+	rewrites := [][2][]byte{
+		{[]byte(`href="/_/dl?id=`), []byte(`href="/_/dl?page=` + enc + `&id=`)},
+		{[]byte(`@post('/_/req?id=`), []byte(`@post('/_/req?page=` + enc + `&id=`)},
+	}
+	out := htmlBytes
+	for _, r := range rewrites {
+		out = bytes.ReplaceAll(out, r[0], r[1])
+	}
+	return out
 }
 
 // loadPage maps a URL path like "foo/bar" to one of:

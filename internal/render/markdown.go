@@ -59,7 +59,10 @@ type Output struct {
 }
 
 // Render parses, expands, converts, sanitizes, and re-injects shortcodes.
-func (r *Renderer) Render(source []byte) (*Output, error) {
+// classes can be nil — in which case all sources are treated as transient
+// and shortcodes emit status badges. Pass an empty map for offline mode
+// or per-source classifications produced by a probe pass.
+func (r *Renderer) Render(source []byte, classes Classes) (*Output, error) {
 	fmBytes, body, err := SplitFrontmatter(source)
 	if err != nil {
 		return nil, err
@@ -69,7 +72,7 @@ func (r *Renderer) Render(source []byte) (*Output, error) {
 		return nil, err
 	}
 
-	expanded, holders, err := r.regs.Expand(body, fm)
+	expanded, holders, err := r.regs.Expand(body, fm, classes)
 	if err != nil {
 		return nil, err
 	}

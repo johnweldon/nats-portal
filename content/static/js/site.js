@@ -1,0 +1,97 @@
+// Page bootstrap. Opens an SSE stream per declared source, listens for
+// "value" events from the NATS KV watch on the server, and writes the
+// extracted value into every element bound to that source.
+//
+// Bindings come from shortcode-emitted attributes:
+//   <span data-text="$<id>(.<path>)?"></span>
+// data-text contains a Datastar-style signal accessor. We parse it,
+// not Datastar; v1 doesn't ship the Datastar runtime.
+//
+// Also opens /_/reload so author saves trigger location.reload(); does
+// nothing if the server hasn't been started with a content override.
+(function () {
+	"use strict";
+
+	function parseSignal(spec) {
+		// "$id" or "$id.path.to.field"
+		var m = /^\$([a-z][a-z0-9_-]*)(?:\.(.+))?$/i.exec(spec);
+		if (!m) return null;
+		return { id: m[1], path: m[2] || "" };
+	}
+
+	function walkPath(value, path) {
+		if (!path) return value;
+		var parts = path.split(".");
+		for (var i = 0; i < parts.length; i++) {
+			if (value === null || typeof value !== "object") return undefined;
+			value = value[parts[i]];
+		}
+		return value;
+	}
+
+	function applyValue(id, raw) {
+		var data;
+		try {
+			data = JSON.parse(raw);
+		} catch (_) {
+			data = raw;
+		}
+		document.querySelectorAll('[data-text]').forEach(function (el) {
+			var sig = parseSignal(el.getAttribute("data-text"));
+			if (!sig || sig.id !== id) return;
+			var v = walkPath(data, sig.path);
+			el.textContent = v === undefined || v === null ? "" : String(v);
+		});
+		document.querySelectorAll('[data-show]').forEach(function (el) {
+			var sig = parseSignal(el.getAttribute("data-show"));
+			if (!sig || sig.id !== id) return;
+			var v = walkPath(data, sig.path);
+			el.style.display = v ? "" : "none";
+		});
+	}
+
+	function collectIDs() {
+		var ids = new Set();
+		document.querySelectorAll('[data-text],[data-show]').forEach(function (el) {
+			var spec =
+				el.getAttribute("data-text") || el.getAttribute("data-show");
+			var sig = parseSignal(spec);
+			if (sig) ids.add(sig.id);
+		});
+		return ids;
+	}
+
+	function openValueStream(id) {
+		var url =
+			"/_/sse?page=" +
+			encodeURIComponent(location.pathname) +
+			"&id=" +
+			encodeURIComponent(id);
+		var es = new EventSource(url);
+		es.addEventListener("value", function (e) {
+			applyValue(id, e.data);
+		});
+		es.addEventListener("status", function (e) {
+			console.warn("source", id, "status:", e.data);
+		});
+		// Browser auto-reconnects on transient drops; nothing else to do.
+	}
+
+	function openReloadStream() {
+		var es = new EventSource("/_/reload");
+		es.addEventListener("reload", function () {
+			location.reload();
+		});
+	}
+
+	function init() {
+		collectIDs().forEach(openValueStream);
+		openReloadStream();
+	}
+
+	if (document.readyState === "loading") {
+		document.addEventListener("DOMContentLoaded", init);
+	} else {
+		init();
+	}
+})();

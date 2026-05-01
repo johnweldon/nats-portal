@@ -1,14 +1,16 @@
 package render
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
 	"regexp"
-	"strconv"
 	"strings"
+
+	"github.com/johnweldon/nats-portal/internal/natsclient"
 )
 
 // shortcodePattern matches `{{name attr="value" ...}}`. The name is
@@ -26,12 +28,31 @@ var attrPattern = regexp.MustCompile(
 	`([a-z][a-z-]*)=(?:"([^"]*)"|([a-zA-Z0-9._-]+))`,
 )
 
+// Classes maps a Source.ID to its current natsclient.Class. Empty / nil
+// means "no probe was performed" (offline mode); shortcodes treat that
+// the same as ClassTransient — they emit a status badge rather than a
+// live binding the SSE layer will never populate.
+type Classes map[string]natsclient.Class
+
+// classFor returns the class for a source id, defaulting to Transient
+// when no entry is present. (Offline / never-probed.)
+func (c Classes) classFor(id string) natsclient.Class {
+	if c == nil {
+		return natsclient.ClassTransient
+	}
+	cls, ok := c[id]
+	if !ok {
+		return natsclient.ClassTransient
+	}
+	return cls
+}
+
 // ShortcodeHandler renders a single shortcode invocation as safe HTML.
 // The handler MUST validate that args.id refers to a Source declared in
-// the page's Frontmatter and MUST emit only renderer-controlled HTML
-// (the bluemonday sanitizer will strip any data-* the handler emits via
-// the body path, so handler output is reinjected after sanitization).
-type ShortcodeHandler func(args map[string]string, fm *Frontmatter) (string, error)
+// the page's Frontmatter. The class argument lets the handler emit a
+// status badge for non-`ok` sources rather than a binding the SSE layer
+// will never populate.
+type ShortcodeHandler func(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error)
 
 // ShortcodeRegistry maps shortcode name to handler.
 type ShortcodeRegistry struct {
@@ -56,9 +77,8 @@ func (r *ShortcodeRegistry) Register(name string, h ShortcodeHandler) {
 
 // Expand replaces every shortcode in body with a unique HTML comment
 // placeholder, returns the modified body, and a placeholder->HTML map.
-// The caller renders the body through markdown + sanitizer (which
-// preserves comments), then substitutes placeholders back.
-func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter) ([]byte, map[string]string, error) {
+// classes can be nil (offline / no probe).
+func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes) ([]byte, map[string]string, error) {
 	salt, err := randomHex(8)
 	if err != nil {
 		return nil, nil, err
@@ -73,17 +93,18 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter) ([]byte, map[st
 		if !ok {
 			// Unknown shortcode -> visible HTML comment, not silently
 			// dropped. Lets authors see typos without breaking the page.
-			return []byte(fmt.Sprintf("<!-- unknown shortcode: %s -->", html.EscapeString(name)))
+			return fmt.Appendf(nil, "<!-- unknown shortcode: %s -->", html.EscapeString(name))
 		}
-		htmlOut, err := handler(args, fm)
+		cls := classes.classFor(args["id"])
+		htmlOut, err := handler(args, fm, cls)
 		if err != nil {
-			return []byte(fmt.Sprintf("<!-- shortcode %s error: %s -->",
-				html.EscapeString(name), html.EscapeString(err.Error())))
+			return fmt.Appendf(nil, "<!-- shortcode %s error: %s -->",
+				html.EscapeString(name), html.EscapeString(err.Error()))
 		}
 		idx++
 		key := fmt.Sprintf("sc-%s-%d", salt, idx)
 		holders[key] = htmlOut
-		return []byte(fmt.Sprintf("<!--%s-->", key))
+		return fmt.Appendf(nil, "<!--%s-->", key)
 	})
 	return out, holders, nil
 }
@@ -92,47 +113,11 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter) ([]byte, map[st
 // HTML. Called after the markdown body has been rendered and sanitized.
 func Substitute(safe []byte, holders map[string]string) []byte {
 	out := safe
-	for key, html := range holders {
+	for key, htmlOut := range holders {
 		needle := []byte("<!--" + key + "-->")
-		out = replaceAll(out, needle, []byte(html))
+		out = bytes.ReplaceAll(out, needle, []byte(htmlOut))
 	}
 	return out
-}
-
-func replaceAll(src, old, new []byte) []byte {
-	if len(old) == 0 {
-		return src
-	}
-	var b strings.Builder
-	for {
-		i := indexOf(src, old)
-		if i < 0 {
-			b.Write(src)
-			return []byte(b.String())
-		}
-		b.Write(src[:i])
-		b.Write(new)
-		src = src[i+len(old):]
-	}
-}
-
-func indexOf(haystack, needle []byte) int {
-	if len(needle) == 0 || len(needle) > len(haystack) {
-		return -1
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		match := true
-		for j := 0; j < len(needle); j++ {
-			if haystack[i+j] != needle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
 }
 
 func parseAttrs(s string) map[string]string {
@@ -148,9 +133,9 @@ func parseAttrs(s string) map[string]string {
 	return out
 }
 
-// requireID looks up the named source on the page; returns an error if the
-// shortcode references an id not declared in frontmatter, or one declared
-// with the wrong kind.
+// requireSource looks up the named source on the page; returns an error if
+// the shortcode references an id not declared in frontmatter, or one
+// declared with the wrong kind.
 func requireSource(args map[string]string, fm *Frontmatter, kind string) (*Source, error) {
 	id, ok := args["id"]
 	if !ok || id == "" {
@@ -177,8 +162,9 @@ func requireSource(args map[string]string, fm *Frontmatter, kind string) (*Sourc
 	return src, nil
 }
 
-// signalRef builds the Datastar signal accessor for a kv source. The id is
-// already validated against the frontmatter, but we HTML-escape defensively.
+// signalRef builds the Datastar signal accessor for a source. The id is
+// already validated against the frontmatter, but we HTML-escape
+// defensively in case a future shortcode passes raw user input.
 func signalRef(id, path string) string {
 	if path == "" {
 		return "$" + html.EscapeString(id)
@@ -186,11 +172,37 @@ func signalRef(id, path string) string {
 	return "$" + html.EscapeString(id) + "." + html.EscapeString(path)
 }
 
+// statusBadge renders a small inline span describing why a non-ok source
+// is not being bound. The class names match the per-state CSS in
+// content/static/css/site.css.
+func statusBadge(id string, cls natsclient.Class) string {
+	var label string
+	switch cls {
+	case natsclient.ClassDenied:
+		label = "restricted"
+	case natsclient.ClassMissing:
+		label = "unavailable"
+	case natsclient.ClassTransient:
+		label = "reconnecting"
+	default:
+		label = string(cls)
+	}
+	return fmt.Sprintf(
+		`<span class="badge badge-%s" data-source-id="%s">[%s]</span>`,
+		html.EscapeString(label),
+		html.EscapeString(id),
+		html.EscapeString(label),
+	)
+}
+
 // kvTextShortcode renders a span bound to a KV value via Datastar's
 // data-text. Usage: {{kv-text id="notes" path="updated"}}
-func kvTextShortcode(args map[string]string, fm *Frontmatter) (string, error) {
+func kvTextShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
 	if _, err := requireSource(args, fm, "kv"); err != nil {
 		return "", err
+	}
+	if cls != natsclient.ClassOK {
+		return statusBadge(args["id"], cls), nil
 	}
 	return fmt.Sprintf(
 		`<span data-text="%s"></span>`,
@@ -199,13 +211,13 @@ func kvTextShortcode(args map[string]string, fm *Frontmatter) (string, error) {
 }
 
 // kvShowShortcode renders a span whose visibility is bound to truthiness
-// of a KV signal. Usage: {{kv-show id="alert" path="active"}}content{{/kv-show}}
-// v1 supports the simpler attribute-only form (no body): renders an empty
-// span with data-show; authors add visible content via body markdown
-// outside the shortcode. Block-form shortcodes are v2.
-func kvShowShortcode(args map[string]string, fm *Frontmatter) (string, error) {
+// of a KV signal. Usage: {{kv-show id="alert" path="active"}}
+func kvShowShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
 	if _, err := requireSource(args, fm, "kv"); err != nil {
 		return "", err
+	}
+	if cls != natsclient.ClassOK {
+		return statusBadge(args["id"], cls), nil
 	}
 	return fmt.Sprintf(
 		`<span data-show="%s"></span>`,
@@ -213,23 +225,23 @@ func kvShowShortcode(args map[string]string, fm *Frontmatter) (string, error) {
 	), nil
 }
 
-// osLinkShortcode renders a download link for an OS object.
-// Usage: {{os-link id="pdf" label="Download PDF"}}
-func osLinkShortcode(args map[string]string, fm *Frontmatter) (string, error) {
+// osLinkShortcode renders a download link for an OS object, or a status
+// badge if the object isn't reachable. Usage: {{os-link id="pdf" label="Download"}}
+func osLinkShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
 	src, err := requireSource(args, fm, "os")
 	if err != nil {
 		return "", err
+	}
+	if cls != natsclient.ClassOK {
+		return statusBadge(args["id"], cls), nil
 	}
 	label := args["label"]
 	if label == "" {
 		label = src.OS.Object
 	}
-	// URL is resolved server-side via /_/dl?page=<...>&id=<...>; the page
-	// path is supplied at request time from the page handler context.
-	// Shortcode emits a placeholder href that the page handler rewrites
-	// before final substitution; for v1 we emit the relative endpoint and
-	// rely on the page handler to inject ?page=<...> via the SSE/download
-	// link context. We use a data-os-id attribute the page handler reads.
+	// The download handler resolves (page, id) at request time against the
+	// page's frontmatter; the handler also injects the page= query param
+	// when serving the page HTML. We emit only the id-keyed endpoint.
 	return fmt.Sprintf(
 		`<a class="os-link" data-os-id="%s" href="/_/dl?id=%s">%s</a>`,
 		html.EscapeString(args["id"]),
@@ -240,9 +252,12 @@ func osLinkShortcode(args map[string]string, fm *Frontmatter) (string, error) {
 
 // reqFormShortcode renders a tiny Datastar-bound form for invoking a
 // request/reply subject. Usage: {{req-form id="search" fields="q" submit="Search"}}
-func reqFormShortcode(args map[string]string, fm *Frontmatter) (string, error) {
+func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error) {
 	if _, err := requireSource(args, fm, "req"); err != nil {
 		return "", err
+	}
+	if cls != natsclient.ClassOK {
+		return statusBadge(args["id"], cls), nil
 	}
 	fields := strings.Split(args["fields"], ",")
 	submit := args["submit"]
@@ -250,21 +265,21 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter) (string, error) {
 		submit = "Submit"
 	}
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf(
+	fmt.Fprintf(&b,
 		`<form class="req-form" data-on-submit="@post('/_/req?id=%s')">`,
 		html.EscapeString(args["id"]),
-	))
+	)
 	for _, f := range fields {
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue
 		}
-		b.WriteString(fmt.Sprintf(
+		fmt.Fprintf(&b,
 			`<label>%s <input name="%s" data-bind-%s></label>`,
 			html.EscapeString(f), html.EscapeString(f), html.EscapeString(f),
-		))
+		)
 	}
-	b.WriteString(fmt.Sprintf(`<button type="submit">%s</button></form>`, html.EscapeString(submit)))
+	fmt.Fprintf(&b, `<button type="submit">%s</button></form>`, html.EscapeString(submit))
 	return b.String(), nil
 }
 
@@ -275,19 +290,3 @@ func randomHex(n int) (string, error) {
 	}
 	return hex.EncodeToString(b), nil
 }
-
-// boolAttr is a tiny helper for shortcodes that accept yes/no flags.
-// Reserved for future use; centralizes parsing rules.
-func boolAttr(args map[string]string, key string, def bool) bool {
-	v, ok := args[key]
-	if !ok {
-		return def
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return def
-	}
-	return b
-}
-
-var _ = boolAttr // silence unused for now; will use in v2 shortcodes

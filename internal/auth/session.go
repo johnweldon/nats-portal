@@ -56,26 +56,24 @@ func (s *Session) LaunchToken() string {
 }
 
 // Exchange consumes the launch token if presented matches. Returns the
-// cookie value to set, or an error. After success, subsequent calls return
-// ErrTokenConsumed.
-func (s *Session) Exchange(presented string) (string, error) {
+// session cookie ready to be set on the response, or an error. After
+// success, subsequent calls return ErrTokenConsumed.
+func (s *Session) Exchange(presented string) (*http.Cookie, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.launchToken == "" {
-		return "", ErrTokenConsumed
+		return nil, ErrTokenConsumed
 	}
 	// constant-time compare even though both are hex; defensive habit
 	if subtle.ConstantTimeCompare([]byte(presented), []byte(s.launchToken)) != 1 {
-		return "", ErrTokenMismatch
+		return nil, ErrTokenMismatch
 	}
 	s.launchToken = ""
-	return s.cookieValue, nil
+	return s.makeCookie(), nil
 }
 
-// Cookie returns the *http.Cookie to set in the login POST response.
-func (s *Session) Cookie() *http.Cookie {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// makeCookie builds the session cookie. Caller must hold s.mu.
+func (s *Session) makeCookie() *http.Cookie {
 	return &http.Cookie{
 		Name:     CookieName,
 		Value:    s.cookieValue,
@@ -86,15 +84,11 @@ func (s *Session) Cookie() *http.Cookie {
 }
 
 // RequireCookie wraps next with a middleware that returns 401 unless the
-// request carries the session cookie with the expected value. If skip is
-// non-nil and returns true for a request, the middleware passes through
-// (used for /_/login and the static asset subtree referenced by it).
-func (s *Session) RequireCookie(next http.Handler, skip func(*http.Request) bool) http.Handler {
+// request carries the session cookie with the expected value. Public
+// routes (login, static assets) should be registered on a router branch
+// that does not invoke this wrapper.
+func (s *Session) RequireCookie(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if skip != nil && skip(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		c, err := r.Cookie(CookieName)
 		if err != nil || c.Value == "" {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)

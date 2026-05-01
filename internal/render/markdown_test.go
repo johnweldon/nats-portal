@@ -6,7 +6,17 @@ import (
 	"testing"
 
 	"golang.org/x/net/html"
+
+	"github.com/johnweldon/nats-portal/internal/natsclient"
 )
+
+func okClasses(ids ...string) Classes {
+	c := Classes{}
+	for _, id := range ids {
+		c[id] = natsclient.ClassOK
+	}
+	return c
+}
 
 var (
 	dataStarAny = regexp.MustCompile(`(?i)\sdata-[a-z-]+=`)
@@ -45,7 +55,7 @@ This is <span data-on-click="alert(1)">danger</span> and
 
 <form data-on-submit="@post('/x')"><input name="q"></form>
 `)
-	out, err := r.Render(in)
+	out, err := r.Render(in, nil)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -70,7 +80,7 @@ live:
 
 Updated: {{kv-text id="notes" path="updated"}}
 `)
-	out, err := r.Render(in)
+	out, err := r.Render(in, okClasses("notes"))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -94,7 +104,7 @@ live:
 Author: <span data-text="$evil.x">x</span>
 Shortcode: {{kv-text id="x" path="value"}}
 `)
-	out, err := r.Render(in)
+	out, err := r.Render(in, okClasses("x"))
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -110,7 +120,7 @@ Shortcode: {{kv-text id="x" path="value"}}
 func TestRenderHonorsCodeFences(t *testing.T) {
 	r := NewRenderer()
 	in := []byte("# t\n\n```go\nfmt.Println(\"hi\")\n```\n")
-	out, err := r.Render(in)
+	out, err := r.Render(in, nil)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -122,7 +132,7 @@ func TestRenderHonorsCodeFences(t *testing.T) {
 func TestRenderEmptyFrontmatterOK(t *testing.T) {
 	r := NewRenderer()
 	in := []byte("# just markdown\n\nnothing fancy.\n")
-	out, err := r.Render(in)
+	out, err := r.Render(in, nil)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -149,7 +159,7 @@ func FuzzSanitizerNoDataOnAttrs(f *testing.F) {
 	}
 	r := NewRenderer()
 	f.Fuzz(func(t *testing.T, body []byte) {
-		out, err := r.Render(body)
+		out, err := r.Render(body, nil)
 		if err != nil {
 			return // malformed -> error is fine, just don't panic
 		}

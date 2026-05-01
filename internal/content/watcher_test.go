@@ -52,7 +52,7 @@ func TestWatcherDebounceCollapsesBurst(t *testing.T) {
 	ch := w.Subscribe()
 
 	// burst of writes within the debounce window
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		_ = os.WriteFile(filepath.Join(dir, "burst.md"), []byte{byte(i)}, 0o600)
 		time.Sleep(10 * time.Millisecond)
 	}

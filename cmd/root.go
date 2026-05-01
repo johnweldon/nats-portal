@@ -17,6 +17,7 @@ import (
 	contentembed "github.com/johnweldon/nats-portal/content"
 	"github.com/johnweldon/nats-portal/internal/auth"
 	contentpkg "github.com/johnweldon/nats-portal/internal/content"
+	"github.com/johnweldon/nats-portal/internal/natsclient"
 	"github.com/johnweldon/nats-portal/internal/render"
 	"github.com/johnweldon/nats-portal/internal/server"
 )
@@ -40,9 +41,13 @@ func Execute(args []string) int {
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var (
-		creds      = fs.String("creds", "", "path to NATS user .creds file (v2 wires the connection)")
-		natsURL    = fs.String("server", "", "NATS server URL (v2 wires the connection)")
-		natsCtx    = fs.String("context", "", "NATS context name (v2 wires the connection)")
+		natsCtx    = fs.String("context", "", "NATS context name (loads ~/.config/nats/context/<name>.json)")
+		natsURL    = fs.String("server", "", "NATS server URL (overrides context url; e.g. nats://host:4222)")
+		creds      = fs.String("creds", "", "path to NATS user .creds file (JWT bundle)")
+		nkey       = fs.String("nkey", "", "path to NATS nkey seed file")
+		user       = fs.String("user", "", "NATS username (paired with -password)")
+		password   = fs.String("password", "", "NATS password")
+		token      = fs.String("token", "", "NATS bearer token")
 		port       = fs.Int("port", 0, "TCP port; 0 = ephemeral (OS picks)")
 		contentDir = fs.String("content-dir", "", "override content directory (default: ./content if present)")
 		verbose    = fs.Bool("v", false, "verbose: slog at DEBUG (default INFO)")
@@ -50,7 +55,6 @@ func runServe(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	_, _, _ = creds, natsURL, natsCtx // wired in NATS phase
 	configureLogger(*verbose)
 
 	overrideDir := resolveContentDir(*contentDir)
@@ -73,6 +77,22 @@ func runServe(args []string) int {
 		return exitRuntime
 	}
 
+	auth, err := natsclient.ResolveAuth(*natsCtx, *natsURL, *creds, *nkey, *user, *password, *token)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nats auth: %v\n", err)
+		return exitConfig
+	}
+	natsCli := natsclient.New(auth)
+	defer natsCli.Close()
+	if natsCli.Available() {
+		slog.Info("NATS configured",
+			"url", auth.URL,
+			"mode", authModeName(auth),
+		)
+	} else {
+		slog.Info("NATS offline (no -context/-server/NATS_URL set)")
+	}
+
 	ln, err := loopbackListener(*port)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bind: %v\n", err)
@@ -84,6 +104,8 @@ func runServe(args []string) int {
 		Watcher:  watcher,
 		Renderer: render.NewRenderer(),
 		Session:  session,
+		NATS:     natsCli,
+		Probe:    natsclient.NewProbeCache(),
 		ListenAt: ln.Addr().String(),
 	}
 
@@ -137,6 +159,26 @@ func resolveContentDir(flagVal string) string {
 		return defaultDir
 	}
 	return ""
+}
+
+// authModeName returns a one-word label describing which credential
+// path will be used for connections. Logged so operators can confirm
+// the binary picked the auth mode they intended.
+func authModeName(a natsclient.Auth) string {
+	switch {
+	case a.Creds != "":
+		return "creds"
+	case a.NKey != "":
+		return "nkey"
+	case a.User != "":
+		return "userpass"
+	case a.Token != "":
+		return "token"
+	case a.TLSCert != "":
+		return "mtls"
+	default:
+		return "anonymous"
+	}
 }
 
 // loopbackListener opens a TCP listener on 127.0.0.1:<port> only.

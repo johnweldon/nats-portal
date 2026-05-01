@@ -46,8 +46,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	token := string(body)
-	cookieValue, err := s.Session.Exchange(token)
+	cookie, err := s.Session.Exchange(string(body))
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrTokenConsumed):
@@ -58,8 +57,6 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	c := s.Session.Cookie()
-	c.Value = cookieValue
-	http.SetCookie(w, c)
+	http.SetCookie(w, cookie)
 	w.WriteHeader(http.StatusNoContent)
 }
