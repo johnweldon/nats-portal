@@ -70,10 +70,14 @@ any auth mode.
 ./site init [target-dir] [-force]
 ```
 
-Walks the embedded site to disk so you can edit it. Refuses to write
-into a non-empty target unless `-force` is passed. Defaults to
-`./content`.
+Walks the embedded site and writes every file to disk under
+`target-dir` (default `./content`). Refuses to write into a non-empty
+target unless `-force` is passed; with `-force`, existing files in the
+target are left in place and only collisions with embedded paths are
+overwritten.
 
-> **NB:** `init` is currently a stub in the v1 builds — it prints
-> `not yet implemented` and exits 1. Track progress in the project
-> roadmap.
+The result is a self-contained working copy of the default site. Run
+the binary from the parent directory (or pass `-content-dir` pointing
+at this tree) and the layered FS will pick up your edits via the
+override path; with the watcher active, saves trigger an SSE-driven
+browser reload.

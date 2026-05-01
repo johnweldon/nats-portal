@@ -50,9 +50,9 @@ execution surface in your browser, even if they control the bucket.
 
 The short version of the workflow:
 
-1. Run the binary's `init` subcommand to extract this default site to
-   disk (when implemented), or just create your own `./content/pages/`
-   tree alongside the binary.
+1. Run `./site init ./content` to extract this default site to disk,
+   or just create your own `./content/pages/` tree alongside the
+   binary.
 2. Edit any `.md` file under `pages/`. The layered FS picks up
    overrides automatically, with fsnotify-driven hot reload — your
    open browser tab refreshes when you save.

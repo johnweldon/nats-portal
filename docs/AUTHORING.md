@@ -128,8 +128,8 @@ This gives readers an explicit signal about why a binding isn't live.
 
 ## Authoring loop
 
-1. Run `./site init ./content` (when v1's init is wired) to extract
-   the default site, or just create your own `./content/pages/` tree.
+1. Run `./site init ./content` to extract the default site to disk,
+   or just create your own `./content/pages/` tree.
 2. Run `./site -port 0` and open the printed URL.
 3. Edit a page; save. The browser tab reloads automatically (via
    fsnotify + an `/_/reload` SSE).
