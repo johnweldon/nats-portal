@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/johnweldon/nats-portal/internal/natsclient"
 	"github.com/johnweldon/nats-portal/internal/render"
@@ -14,6 +15,14 @@ import (
 
 // errSourceNotDeclared signals "this id is not in the page's live: list".
 var errSourceNotDeclared = errors.New("source id not declared on page")
+
+// sseHeartbeat is how often idle SSE handlers write a SSE comment line
+// to the wire. The write fails when the client has closed the
+// connection, which lets the handler exit promptly even when the OS
+// hasn't yet surfaced the disconnect via r.Context(). Without this,
+// stale SSE connections can sit in the browser's per-origin pool and
+// starve subsequent navigation requests.
+const sseHeartbeat = 15 * time.Second
 
 // handleReload streams a single SSE event whenever the override
 // directory changes. Authors save a markdown file -> tab reloads.
@@ -28,10 +37,17 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := s.Watcher.Subscribe()
 	ctx := r.Context()
+	tick := time.NewTicker(sseHeartbeat)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick.C:
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		case <-sub:
 			if _, err := fmt.Fprint(w, "event: reload\ndata:\n\n"); err != nil {
 				return
@@ -86,10 +102,17 @@ func (s *Server) handleSourceSSE(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return
 	}
+	tick := time.NewTicker(sseHeartbeat)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-tick.C:
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		case v, ok := <-updates:
 			if !ok {
 				return

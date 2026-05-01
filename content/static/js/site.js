@@ -12,6 +12,23 @@
 (function () {
 	"use strict";
 
+	// Track every EventSource so we can close them on pagehide / unload.
+	// Without this, browsers may keep stale connections alive in
+	// bfcache, eating per-origin connection slots and throttling
+	// subsequent navigation.
+	var streams = [];
+	function track(es) {
+		streams.push(es);
+		return es;
+	}
+	function closeAll() {
+		while (streams.length) {
+			try { streams.pop().close(); } catch (_) {}
+		}
+	}
+	window.addEventListener("pagehide", closeAll);
+	window.addEventListener("beforeunload", closeAll);
+
 	function parseSignal(spec) {
 		// "$id" or "$id.path.to.field"
 		var m = /^\$([a-z][a-z0-9_-]*)(?:\.(.+))?$/i.exec(spec);
@@ -67,7 +84,7 @@
 			encodeURIComponent(location.pathname) +
 			"&id=" +
 			encodeURIComponent(id);
-		var es = new EventSource(url);
+		var es = track(new EventSource(url));
 		es.addEventListener("value", function (e) {
 			applyValue(id, e.data);
 		});
@@ -85,7 +102,7 @@
 		if (!document.querySelector('meta[name="np-reload"]')) {
 			return;
 		}
-		var es = new EventSource("/_/reload");
+		var es = track(new EventSource("/_/reload"));
 		es.addEventListener("reload", function () {
 			location.reload();
 		});
