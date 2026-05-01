@@ -1,0 +1,52 @@
+# Dynamic mount manifest.
+#
+# This file is OPTIONAL. If absent, the binary just serves the static
+# pages under content/pages/. With a manifest in place, additional URL
+# prefixes map to NATS KV buckets (each key becomes a page) or Object
+# Store buckets (each object becomes a download).
+#
+# The shipped example below is commented-out so the default offline
+# experience doesn't try to enumerate buckets that don't exist on a
+# local NATS server. Uncomment after you've created the buckets and
+# seeded some content.
+
+version: 1
+mounts: []
+# Example KV mount: every key in bucket `wiki` becomes a page under
+# /wiki/. With keyToPath: dot-to-slash, a key `runbooks.deploy` is
+# served at /wiki/runbooks/deploy.
+#
+# - prefix: /wiki/
+#   kv:
+#     bucket: wiki
+#     # keyAllow defaults to '^[a-z0-9._/-]+$' (lowercase + safe chars,
+#     # `..` always rejected). Tighten or override as needed.
+#     keyAllow: '^[a-z0-9._/-]+$'
+#     # identity (default) keeps `/` in keys -> `/` in URLs.
+#     # dot-to-slash maps `.` in keys to `/` in URLs.
+#     keyToPath: dot-to-slash
+#     # IndexAt is the URL where the generated index lives. Defaults
+#     # to the prefix. The index is enumerated from the bucket on
+#     # demand using the user's NATS credentials.
+#     indexAt: /wiki/
+#     indexTitle: Wiki
+#     # onChange controls what happens to an open page when the
+#     # underlying KV value changes. ignore = no-op; notify = emit
+#     # an SSE "changed" event the page can react to.
+#     onChange: notify
+#     # Hard cap on how many keys are enumerated for the index.
+#     # Default: 1000.
+#     maxItems: 1000
+#
+# Example OS mount: every object in bucket `documents` is served as a
+# download under /docs/. The default index lists object name + size.
+#
+# - prefix: /docs/
+#   os:
+#     bucket: documents
+#     # Restrict to PDFs.
+#     objectAllow: '^[a-zA-Z0-9._/-]+\.pdf$'
+#     indexAt: /docs/
+#     indexTitle: Documents
+#     onChange: notify
+#     maxItems: 1000
