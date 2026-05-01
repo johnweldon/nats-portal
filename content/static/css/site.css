@@ -10,26 +10,35 @@ body {
 .badge {
 	display: inline-block;
 	padding: 0 0.4em;
-	font-size: 0.85em;
+	font-size: 0.8em;
+	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 	border-radius: 0.25em;
-	border: 1px solid currentColor;
-	color: #555;
+	border: 1px solid #d0d0d0;
+	color: #666;
 	background: #f4f4f4;
+	vertical-align: baseline;
 }
 
+/* Status badges intentionally use muted colors. They report a NATS
+   condition (no connection, missing key, denied perms) — they are
+   not error states the user needs to fix in the page. */
+
 .badge-restricted {
-	color: #8b0000;
-	background: #fde8e8;
+	color: #7a4a4a;
+	border-color: #e0c0c0;
+	background: #fcf2f2;
 }
 
 .badge-unavailable {
-	color: #6b6b00;
-	background: #fef9c3;
+	color: #6a6a3a;
+	border-color: #d8d8b0;
+	background: #fbf9ee;
 }
 
 .badge-reconnecting {
-	color: #003a8c;
-	background: #e0ecff;
+	color: #4a5a7a;
+	border-color: #c0d0e0;
+	background: #f2f5f9;
 }
 
 .os-link::before {
