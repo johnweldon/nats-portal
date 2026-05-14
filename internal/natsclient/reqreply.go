@@ -47,7 +47,7 @@ func (c *Client) RequestSubject(ctx context.Context, subject string, payload []b
 //  3. A synthetic "probe-only" subject would avoid (1) but break strict
 //     allow-list perms that name the exact subject — so we publish to
 //     the real one.
-func (c *Client) ReqProbe(_ context.Context, subject string) Class {
+func (c *Client) ReqProbe(ctx context.Context, subject string) Class {
 	nc, err := c.Conn()
 	if err != nil {
 		return Classify(err)
@@ -55,7 +55,19 @@ func (c *Client) ReqProbe(_ context.Context, subject string) Class {
 	if err := nc.Publish(subject, nil); err != nil {
 		return Classify(err)
 	}
-	if err := nc.FlushTimeout(time.Second); err != nil {
+	// Bound the flush by whatever's smaller: 1s, or the parent ctx's
+	// remaining deadline. FlushTimeout has no ctx-aware variant; this
+	// is the best we can do without leaking goroutines past ctx cancel.
+	flushTimeout := time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		if remain := time.Until(dl); remain < flushTimeout {
+			flushTimeout = remain
+		}
+	}
+	if flushTimeout <= 0 {
+		return ClassTransient
+	}
+	if err := nc.FlushTimeout(flushTimeout); err != nil {
 		return Classify(err)
 	}
 	if lerr := nc.LastError(); lerr != nil {

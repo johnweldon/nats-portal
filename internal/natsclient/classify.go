@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // Class is the four-valued source state. Renderer/SSE branch on this.
@@ -41,7 +42,13 @@ func Classify(err error) Class {
 		errors.Is(err, nats.ErrBucketNotFound),
 		errors.Is(err, nats.ErrNoResponders),
 		errors.Is(err, nats.ErrNoMatchingStream),
-		errors.Is(err, nats.ErrStreamNotFound):
+		errors.Is(err, nats.ErrStreamNotFound),
+		errors.Is(err, jetstream.ErrKeyNotFound),
+		errors.Is(err, jetstream.ErrBucketNotFound),
+		errors.Is(err, jetstream.ErrNoKeysFound),
+		errors.Is(err, jetstream.ErrObjectNotFound),
+		errors.Is(err, jetstream.ErrNoObjectsFound),
+		errors.Is(err, jetstream.ErrStreamNotFound):
 		return ClassMissing
 	case errors.Is(err, nats.ErrTimeout):
 		return ClassTransient

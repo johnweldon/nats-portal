@@ -5,7 +5,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // ObjInfo summarizes a single Object Store object.
@@ -19,35 +19,35 @@ type ObjInfo struct {
 	UpdatedAt   time.Time
 }
 
-func (c *Client) osBucket(bucket string) (nats.ObjectStore, error) {
+func (c *Client) osBucket(ctx context.Context, bucket string) (jetstream.ObjectStore, error) {
 	nc, err := c.Conn()
 	if err != nil {
 		return nil, err
 	}
-	js, err := nc.JetStream()
+	js, err := jetstream.New(nc)
 	if err != nil {
 		return nil, err
 	}
-	return js.ObjectStore(bucket)
+	return js.ObjectStore(ctx, bucket)
 }
 
 // OSProbe attempts a GetInfo(name) and returns the resulting Class.
-func (c *Client) OSProbe(_ context.Context, bucket, name string) Class {
-	store, err := c.osBucket(bucket)
+func (c *Client) OSProbe(ctx context.Context, bucket, name string) Class {
+	store, err := c.osBucket(ctx, bucket)
 	if err != nil {
 		return Classify(err)
 	}
-	_, err = store.GetInfo(name)
+	_, err = store.GetInfo(ctx, name)
 	return Classify(err)
 }
 
 // OSInfo returns metadata for one object.
-func (c *Client) OSInfo(_ context.Context, bucket, name string) (*ObjInfo, error) {
-	store, err := c.osBucket(bucket)
+func (c *Client) OSInfo(ctx context.Context, bucket, name string) (*ObjInfo, error) {
+	store, err := c.osBucket(ctx, bucket)
 	if err != nil {
 		return nil, err
 	}
-	info, err := store.GetInfo(name)
+	info, err := store.GetInfo(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -56,12 +56,12 @@ func (c *Client) OSInfo(_ context.Context, bucket, name string) (*ObjInfo, error
 
 // OSGet streams the object body to w. Caller is responsible for setting
 // HTTP response headers from a prior OSInfo call if desired.
-func (c *Client) OSGet(_ context.Context, bucket, name string, w io.Writer) error {
-	store, err := c.osBucket(bucket)
+func (c *Client) OSGet(ctx context.Context, bucket, name string, w io.Writer) error {
+	store, err := c.osBucket(ctx, bucket)
 	if err != nil {
 		return err
 	}
-	r, err := store.Get(name)
+	r, err := store.Get(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -72,15 +72,13 @@ func (c *Client) OSGet(_ context.Context, bucket, name string, w io.Writer) erro
 
 // OSList returns up to max objects in the bucket, filtered by the user's
 // NATS perms. Empty bucket returns nil, nil (not an error).
-func (c *Client) OSList(_ context.Context, bucket string, max int) ([]ObjInfo, error) {
-	store, err := c.osBucket(bucket)
+func (c *Client) OSList(ctx context.Context, bucket string, max int) ([]ObjInfo, error) {
+	store, err := c.osBucket(ctx, bucket)
 	if err != nil {
 		return nil, err
 	}
-	infos, err := store.List()
+	infos, err := store.List(ctx)
 	if err != nil {
-		// nats.go returns a typed error for an empty bucket here, but the
-		// shape has shifted across versions; rely on Classify upstream.
 		if Classify(err) == ClassMissing {
 			return nil, nil
 		}
@@ -96,7 +94,7 @@ func (c *Client) OSList(_ context.Context, bucket string, max int) ([]ObjInfo, e
 	return out, nil
 }
 
-func toObjInfo(bucket string, i *nats.ObjectInfo) *ObjInfo {
+func toObjInfo(bucket string, i *jetstream.ObjectInfo) *ObjInfo {
 	o := &ObjInfo{
 		Bucket:      bucket,
 		Name:        i.Name,
