@@ -18,7 +18,10 @@ frontmatter `live:`. Each enumerated message renders as a page.
 - Schema sketch in the v1 plan under "Dynamic page mounts"
 - `internal/mounts/streammount.go` and `internal/natsclient/stream.go`
   are the new files
-- Wire into `internal/server/mounts.go` dispatch
+- Wire into `internal/server/mounts.go` dispatch (`handleMountIndex`)
+- Add a third arm to the `KV != nil` / `OS != nil` type-switches in
+  `Entry.MaxItems()`, `Entry.IndexAt()`, `Entry.IndexTitle()` in
+  `internal/mounts/registry.go:22-61` — these are easy to miss
 - Open question: per-message URL shape (`/<prefix>/seq-<N>` is the
   plan default; `itemUrl` template maybe)
 
@@ -33,6 +36,19 @@ the FS priority chain. Plan section: "Layered content FS".
   (the prod-binary-must-not-be-reconfigured-by-NATS rule)
 - Bundle pulls use the user's same NATS creds (consistent identity)
 
+### Code-span-aware shortcode parsing (prerequisite for block-form)
+
+Currently shortcode references inside backtick code spans get expanded
+(then either substituted or replaced with error comments). Workaround
+in v1: don't write shortcode literals inside code spans. Real fix:
+parse markdown structure first, only expand outside code spans.
+
+This is a **prerequisite** for block-form shortcodes (next item) — a
+block-form parser handling multiline content must already understand
+goldmark's code-span (and fenced-code) boundaries. Doing block-form
+first means redoing the parser; doing code-span-aware first is
+reusable.
+
 ### Block-form shortcodes (and reinstating `kv-show`)
 
 The v1 inline-only shortcode model can't usefully wrap visible content,
@@ -43,15 +59,8 @@ span actually toggles surrounding content.
 
 - Affects `internal/render/shortcodes.go` parser (currently a single
   regex on inline matches)
-- Need to coexist with goldmark code-span boundaries
+- Need to coexist with goldmark code-span boundaries (see prereq above)
 - Doc updates in `docs/AUTHORING.md`
-
-### Code-span-aware shortcode parsing
-
-Currently shortcode references inside backtick code spans get expanded
-(then either substituted or replaced with error comments). Workaround
-in v1: don't write shortcode literals inside code spans. Real fix:
-parse markdown structure first, only expand outside code spans.
 
 ### `keyToPath` arbitrary transform DSL
 
@@ -89,10 +98,10 @@ pass. None block v1, all are worth picking up in v2.
 
 | Severity | Where | What |
 | -------- | ----- | ---- |
-| Important | `internal/natsclient/{kv,objstore}.go` (e.g. `KVProbe`) | Probe methods discard `ctx`; the v1 plan notes the budget bounds aggregate wait, not individual calls. Fix would migrate to nats.go v2 JetStream API or wrap each call in a goroutine + select. |
 | Minor (style) | `internal/server/mounts.go:170` | `handleOSMountObject` calls `e.PathMap.AllowKey(suffix)` directly while `handleKVMountPage` uses `PathToKey`. Equivalent for OS today (always identity mode); inconsistent. |
-| Minor | `internal/server/middleware.go:39` | `originCheck` allows POST with no `Origin` header (intentional for non-browser clients on loopback). Worth a doc comment explaining the gap. |
+| Minor | `internal/server/middleware.go:39` + `docs/OPERATIONS.md` | `originCheck` allows POST with no `Origin` header (intentional for non-browser clients on loopback). Worth a doc comment in code AND one sentence under "Common errors" in OPERATIONS.md so operators hitting a silent 403 from a curl-based health check have a starting point. |
 | Minor (test infra) | `internal/server/integration_test.go::readSSEEvent` | Goroutine leak when the timeout path fires; resolves when `defer resp.Body.Close()` runs. Cosmetic. |
+| Minor | `internal/server/server.go::probeAll` | Now that all natsclient probe methods are ctx-aware (see git log), `probeAll` could derive a `context.WithTimeout(ctx, budget)` and let the underlying NATS calls return immediately when the budget fires, rather than the current "return early but leave goroutines waiting on parent ctx" pattern. Tightens the goroutine-leak window from the request lifetime to the budget. |
 
 ## Operational follow-ups
 
