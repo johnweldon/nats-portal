@@ -23,7 +23,8 @@ func requestTiming(next http.Handler) http.Handler {
 		start := time.Now()
 		ww := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(ww, r)
-		slog.Info("request",
+		slog.Info(
+			"request",
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", ww.status,

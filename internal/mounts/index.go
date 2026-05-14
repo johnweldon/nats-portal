@@ -42,7 +42,8 @@ func RenderIndexHTML(p IndexPage) []byte {
 	}
 	b.WriteString(`<ul class="mount-index">`)
 	for _, it := range p.Items {
-		fmt.Fprintf(&b,
+		fmt.Fprintf(
+			&b,
 			`<li><a href="%s">%s</a>`,
 			html.EscapeString(it.URL),
 			html.EscapeString(it.Label),

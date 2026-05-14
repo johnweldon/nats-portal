@@ -85,7 +85,8 @@ func (c *Client) Conn() (*nats.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	opts = append(opts,
+	opts = append(
+		opts,
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
 	)

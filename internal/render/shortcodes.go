@@ -255,7 +255,8 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cl
 		submit = "Submit"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b,
+	fmt.Fprintf(
+		&b,
 		`<form class="req-form" method="post" action="/_/req?id=%s">`,
 		html.EscapeString(args["id"]),
 	)
@@ -264,7 +265,8 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cl
 		if f == "" {
 			continue
 		}
-		fmt.Fprintf(&b,
+		fmt.Fprintf(
+			&b,
 			`<label>%s <input name="%s"></label>`,
 			html.EscapeString(f), html.EscapeString(f),
 		)

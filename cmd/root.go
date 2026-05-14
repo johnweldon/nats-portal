@@ -86,7 +86,8 @@ func runServe(args []string) int {
 	natsCli := natsclient.New(auth)
 	defer natsCli.Close()
 	if natsCli.Available() {
-		slog.Info("NATS configured",
+		slog.Info(
+			"NATS configured",
 			"url", auth.URL,
 			"mode", auth.Mode(),
 		)
