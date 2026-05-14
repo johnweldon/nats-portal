@@ -36,19 +36,6 @@ the FS priority chain. Plan section: "Layered content FS".
   (the prod-binary-must-not-be-reconfigured-by-NATS rule)
 - Bundle pulls use the user's same NATS creds (consistent identity)
 
-### Code-span-aware shortcode parsing (prerequisite for block-form)
-
-Currently shortcode references inside backtick code spans get expanded
-(then either substituted or replaced with error comments). Workaround
-in v1: don't write shortcode literals inside code spans. Real fix:
-parse markdown structure first, only expand outside code spans.
-
-This is a **prerequisite** for block-form shortcodes (next item) — a
-block-form parser handling multiline content must already understand
-goldmark's code-span (and fenced-code) boundaries. Doing block-form
-first means redoing the parser; doing code-span-aware first is
-reusable.
-
 ### Block-form shortcodes (and reinstating `kv-show`)
 
 The v1 inline-only shortcode model can't usefully wrap visible content,
@@ -59,7 +46,10 @@ span actually toggles surrounding content.
 
 - Affects `internal/render/shortcodes.go` parser (currently a single
   regex on inline matches)
-- Need to coexist with goldmark code-span boundaries (see prereq above)
+- The code-region pre-scan from `internal/render/codespans.go` already
+  protects literals inside fenced/inline code, so the block-form
+  parser can reuse `findCodeRegions` to skip openers/closers that
+  appear inside code
 - Doc updates in `docs/AUTHORING.md`
 
 ### `keyToPath` arbitrary transform DSL

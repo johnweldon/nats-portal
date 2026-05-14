@@ -78,6 +78,10 @@ func (r *ShortcodeRegistry) Register(name string, h ShortcodeHandler) {
 // Expand replaces every shortcode in body with a unique HTML comment
 // placeholder, returns the modified body, and a placeholder->HTML map.
 // classes can be nil (offline / no probe).
+//
+// Shortcode literals inside CommonMark code constructs (fenced blocks
+// and inline backtick spans) are left untouched, so authors can write
+// `{{kv-text id="x"}}` in documentation prose without it being expanded.
 func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes) ([]byte, map[string]string, error) {
 	salt, err := randomHex(8)
 	if err != nil {
@@ -85,28 +89,41 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes
 	}
 	holders := map[string]string{}
 	idx := 0
-	out := shortcodePattern.ReplaceAllFunc(body, func(match []byte) []byte {
-		sub := shortcodePattern.FindSubmatch(match)
-		name := string(sub[1])
-		args := parseAttrs(string(sub[2]))
+	skip := findCodeRegions(body)
+	matches := shortcodePattern.FindAllSubmatchIndex(body, -1)
+	var out bytes.Buffer
+	out.Grow(len(body))
+	pos := 0
+	for _, m := range matches {
+		start, end := m[0], m[1]
+		if inAnyRegion(start, skip) {
+			continue
+		}
+		out.Write(body[pos:start])
+		pos = end
+		name := string(body[m[2]:m[3]])
+		args := parseAttrs(string(body[m[4]:m[5]]))
 		handler, ok := r.handlers[name]
 		if !ok {
 			// Unknown shortcode -> visible HTML comment, not silently
 			// dropped. Lets authors see typos without breaking the page.
-			return fmt.Appendf(nil, "<!-- unknown shortcode: %s -->", html.EscapeString(name))
+			fmt.Fprintf(&out, "<!-- unknown shortcode: %s -->", html.EscapeString(name))
+			continue
 		}
 		cls := classes.classFor(args["id"])
 		htmlOut, err := handler(args, fm, cls)
 		if err != nil {
-			return fmt.Appendf(nil, "<!-- shortcode %s error: %s -->",
+			fmt.Fprintf(&out, "<!-- shortcode %s error: %s -->",
 				html.EscapeString(name), html.EscapeString(err.Error()))
+			continue
 		}
 		idx++
 		key := fmt.Sprintf("sc-%s-%d", salt, idx)
 		holders[key] = htmlOut
-		return fmt.Appendf(nil, "<!--%s-->", key)
-	})
-	return out, holders, nil
+		fmt.Fprintf(&out, "<!--%s-->", key)
+	}
+	out.Write(body[pos:])
+	return out.Bytes(), holders, nil
 }
 
 // Substitute replaces placeholder comments with their handler-rendered
