@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -98,7 +100,7 @@ func (s *Server) handleSourceSSE(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	updates, err := s.NATS.KVWatch(ctx, src.KV.Bucket, src.KV.Key)
 	if err != nil {
-		fmt.Fprintf(w, "event: status\ndata: %s\n\n", natsclient.Classify(err))
+		_ = writeSSEEvent(w, "status", []byte(natsclient.Classify(err)))
 		flusher.Flush()
 		return
 	}
@@ -117,12 +119,32 @@ func (s *Server) handleSourceSSE(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			if _, err := fmt.Fprintf(w, "event: value\ndata: %s\n\n", v.Data); err != nil {
+			if err := writeSSEEvent(w, "value", v.Data); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+// writeSSEEvent emits one SSE event, splitting payload on any line
+// terminator into multiple data: fields per the SSE spec. A KV value
+// can otherwise inject a frame boundary via embedded \n / \r and
+// fabricate a synthetic event in the browser.
+func writeSSEEvent(w io.Writer, event string, payload []byte) error {
+	safeEvent := strings.NewReplacer("\r", "", "\n", "").Replace(event)
+	if _, err := fmt.Fprintf(w, "event: %s\n", safeEvent); err != nil {
+		return err
+	}
+	normalized := bytes.ReplaceAll(payload, []byte("\r\n"), []byte("\n"))
+	normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
+	for line := range bytes.SplitSeq(normalized, []byte("\n")) {
+		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprint(w, "\n")
+	return err
 }
 
 // startSSE writes the SSE response headers and an initial heartbeat,

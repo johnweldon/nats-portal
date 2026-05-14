@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,51 @@ x
 	w := ts.do(http.MethodGet, "/_/sse?page=/p&id=notes", nil, true)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503", w.Code)
+	}
+}
+
+func TestWriteSSEEventEscapesLineTerminators(t *testing.T) {
+	// A KV writer must not be able to inject a synthetic SSE event by
+	// embedding \n / \r in the payload. Each line of the payload must
+	// emerge as its own data: field; only one trailing \n\n delimits
+	// the event.
+	cases := []struct {
+		name    string
+		payload string
+		want    string
+	}{
+		{"empty", "", "event: value\ndata: \n\n"},
+		{"plain", "hello", "event: value\ndata: hello\n\n"},
+		{"lf injection", "x\n\nevent: reload\ndata:\n", "event: value\ndata: x\ndata: \ndata: event: reload\ndata: data:\ndata: \n\n"},
+		{"crlf normalized", "a\r\nb", "event: value\ndata: a\ndata: b\n\n"},
+		{"bare cr normalized", "a\rb", "event: value\ndata: a\ndata: b\n\n"},
+	}
+	t.Run("event name strips line terminators", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := writeSSEEvent(&buf, "value\nevent: injected", []byte("x")); err != nil {
+			t.Fatalf("writeSSEEvent: %v", err)
+		}
+		if got, want := buf.String(), "event: valueevent: injected\ndata: x\n\n"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		if n := strings.Count(buf.String(), "\n\n"); n != 1 {
+			t.Errorf("frame boundaries = %d, want 1", n)
+		}
+	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := writeSSEEvent(&buf, "value", []byte(tc.payload)); err != nil {
+				t.Fatalf("writeSSEEvent: %v", err)
+			}
+			if got := buf.String(); got != tc.want {
+				t.Errorf("payload %q\n got: %q\nwant: %q", tc.payload, got, tc.want)
+			}
+			// Belt-and-suspenders: confirm at most one frame boundary.
+			if n := strings.Count(buf.String(), "\n\n"); n != 1 {
+				t.Errorf("frame boundaries = %d, want 1; output: %q", n, buf.String())
+			}
+		})
 	}
 }
 
