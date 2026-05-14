@@ -64,16 +64,13 @@ func (s *Server) classify(ctx context.Context, source []byte) render.Classes {
 }
 
 // probeAll runs probe in parallel for each source and returns a class
-// map keyed by source id. The wall-clock budget bounds total wait;
-// sources that don't classify in time are omitted (the renderer
-// treats absence as ClassTransient).
-//
-// The underlying nats.go calls have their own internal timeouts and
-// don't accept a ctx, so this budget bounds the time the HTTP handler
-// waits for results, not the lifetime of the probe goroutines (those
-// continue in the background until nats.go itself times out and
-// either succeed-but-discarded or write into the buffered results
-// channel that nobody reads).
+// map keyed by source id. The wall-clock budget bounds both the wait
+// AND the lifetime of in-flight probes: probes receive a derived
+// context that is cancelled when the budget expires (or when the
+// parent ctx is cancelled), so the underlying ctx-aware nats.go calls
+// return promptly instead of running to their own internal timeout.
+// Sources that don't classify in time are omitted from the result
+// (the renderer treats absence as ClassTransient).
 func probeAll(
 	ctx context.Context,
 	sources []render.Source,
@@ -84,22 +81,21 @@ func probeAll(
 		id  string
 		cls natsclient.Class
 	}
+	bctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
 	results := make(chan result, len(sources))
 	for _, src := range sources {
 		go func(src render.Source) {
-			results <- result{id: src.ID, cls: probe(ctx, src)}
+			results <- result{id: src.ID, cls: probe(bctx, src)}
 		}(src)
 	}
-	deadline := time.NewTimer(budget)
-	defer deadline.Stop()
 	out := make(render.Classes, len(sources))
 	for range sources {
 		select {
 		case r := <-results:
 			out[r.id] = r.cls
-		case <-deadline.C:
-			return out
-		case <-ctx.Done():
+		case <-bctx.Done():
 			return out
 		}
 	}

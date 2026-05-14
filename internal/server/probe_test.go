@@ -112,3 +112,32 @@ func TestProbeAllEmptySources(t *testing.T) {
 		t.Errorf("nil sources should yield empty map, got %+v", out)
 	}
 }
+
+func TestProbeAllCancelsProbeCtxWhenBudgetExpires(t *testing.T) {
+	// The probe receives a ctx derived from the budget. When the
+	// budget fires, that ctx must be cancelled so the underlying
+	// (now ctx-aware) NATS calls return immediately instead of
+	// running to their own internal timeout.
+	const budget = 100 * time.Millisecond
+	sources := []render.Source{
+		{ID: "x", KV: &render.KVSource{Bucket: "b", Key: "k"}},
+	}
+	probeReturned := make(chan struct{})
+	probe := func(ctx context.Context, _ render.Source) natsclient.Class {
+		defer close(probeReturned)
+		select {
+		case <-ctx.Done():
+			return natsclient.ClassTransient
+		case <-time.After(time.Second):
+			t.Error("probe ctx never cancelled; budget did not propagate")
+			return natsclient.ClassOK
+		}
+	}
+	probeAll(context.Background(), sources, budget, probe)
+	select {
+	case <-probeReturned:
+		// good: probe observed ctx cancellation and returned
+	case <-time.After(500 * time.Millisecond):
+		t.Errorf("probe goroutine did not exit within 500ms of probeAll returning")
+	}
+}

@@ -91,7 +91,6 @@ pass. None block v1, all are worth picking up in v2.
 | Minor (style) | `internal/server/mounts.go:170` | `handleOSMountObject` calls `e.PathMap.AllowKey(suffix)` directly while `handleKVMountPage` uses `PathToKey`. Equivalent for OS today (always identity mode); inconsistent. |
 | Minor | `internal/server/middleware.go:39` + `docs/OPERATIONS.md` | `originCheck` allows POST with no `Origin` header (intentional for non-browser clients on loopback). Worth a doc comment in code AND one sentence under "Common errors" in OPERATIONS.md so operators hitting a silent 403 from a curl-based health check have a starting point. |
 | Minor (test infra) | `internal/server/integration_test.go::readSSEEvent` | Goroutine leak when the timeout path fires; resolves when `defer resp.Body.Close()` runs. Cosmetic. |
-| Minor | `internal/server/server.go::probeAll` | Now that all natsclient probe methods are ctx-aware (see git log), `probeAll` could derive a `context.WithTimeout(ctx, budget)` and let the underlying NATS calls return immediately when the budget fires, rather than the current "return early but leave goroutines waiting on parent ctx" pattern. Tightens the goroutine-leak window from the request lifetime to the budget. |
 
 ## Operational follow-ups
 
