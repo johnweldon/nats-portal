@@ -83,5 +83,5 @@ with strict key allow-listing, hot reload via fsnotify, single-binary
 distribution with no `nats-server` linked at runtime.
 
 Deferred to v2: stream mounts, OS-bundle pull, `onChange: reload`,
-`keyToPath` DSL beyond identity/dot-to-slash. See the plan reference
-shipped with the source for the full breakdown.
+`keyToPath` DSL beyond identity/dot-to-slash. See `TODO.md` for the
+full v2 breakdown.

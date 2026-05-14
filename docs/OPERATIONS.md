@@ -94,7 +94,8 @@ If reloads aren't happening:
   parallel, but each underlying nats.go call has its own internal
   timeout (~5s) that the budget can't shorten. Slow NATS = slow first
   page render; subsequent renders use the per-launch probe cache for
-  classes ok/denied/missing.
+  classes ok/denied. `missing` and `transient` are re-probed each
+  render so you can seed a missing bucket/key without restarting.
 - Mount index enumeration fetches up to `maxItems + 1` keys/objects to
   detect truncation. Buckets with millions of keys are not v1's
   intended workload — set a tight `maxItems` if you have one.

@@ -129,7 +129,7 @@ subjects when run with `-debug`.
 | ------------- | ------------------------------------------------------- | ----------------------------------- |
 | `ok`          | The probe succeeded; SSE/download/req will work         | Cached for the launch               |
 | `denied`      | Your NATS perms reject this source                      | Cached for the launch               |
-| `missing`     | The bucket/key/object/responder does not exist          | Cached for the launch               |
+| `missing`     | The bucket/key/object/responder does not exist          | **Never cached**; re-probed each render (so you can seed the bucket and reload) |
 | `transient`   | I/O error, conn reconnecting, or probe budget exceeded  | **Never cached**; re-probed each request |
 
 `transient` is intentionally never cached: a transient state today
