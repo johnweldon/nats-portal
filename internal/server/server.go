@@ -90,13 +90,14 @@ func probeAll(
 			results <- result{id: src.ID, cls: probe(ctx, src)}
 		}(src)
 	}
-	deadline := time.After(budget)
+	deadline := time.NewTimer(budget)
+	defer deadline.Stop()
 	out := make(render.Classes, len(sources))
 	for range sources {
 		select {
 		case r := <-results:
 			out[r.id] = r.cls
-		case <-deadline:
+		case <-deadline.C:
 			return out
 		case <-ctx.Done():
 			return out
