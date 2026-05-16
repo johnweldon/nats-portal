@@ -198,6 +198,214 @@ live:
 	}
 }
 
+// --- block shortcode (kv-show) tests ---
+
+// nopRenderBody is a minimal renderBody that passes markdown through
+// unchanged (no goldmark) for tests that only care about the wrapping.
+func nopRenderBody(md []byte) ([]byte, error) { return md, nil }
+
+func TestKVShowBlockEmitsDataShow(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: docs, key: rn }
+`)
+	r := NewShortcodeRegistry()
+	body := []byte(`{{kv-show id="notes"}}This block is hidden when notes is empty.{{/kv-show}}`)
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	if len(holders) != 1 {
+		t.Fatalf("holders = %d, want 1", len(holders))
+	}
+	final := Substitute(out, holders)
+	s := string(final)
+	if !strings.Contains(s, `data-show="$notes"`) {
+		t.Errorf("missing data-show binding: %s", s)
+	}
+	if !strings.Contains(s, "This block is hidden") {
+		t.Errorf("body content missing: %s", s)
+	}
+}
+
+func TestKVShowBlockRendersBadgeWhenNotOK(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: docs, key: rn }
+`)
+	r := NewShortcodeRegistry()
+	body := []byte(`{{kv-show id="notes"}}hidden content{{/kv-show}}`)
+	classes := Classes{"notes": natsclient.ClassDenied}
+	out, holders, err := r.ExpandAll(body, fm, classes, nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	final := Substitute(out, holders)
+	s := string(final)
+	if strings.Contains(s, `data-show=`) {
+		t.Errorf("denied class should NOT emit data-show: %s", s)
+	}
+	if !strings.Contains(s, "badge-restricted") {
+		t.Errorf("denied class should emit restricted badge: %s", s)
+	}
+}
+
+func TestKVShowBlockFailsClosedOnUnknownID(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: known
+    kv: { bucket: a, key: b }
+`)
+	r := NewShortcodeRegistry()
+	body := []byte(`{{kv-show id="unknown"}}body{{/kv-show}}`)
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	if len(holders) != 0 {
+		t.Errorf("holders = %d, want 0 for unknown id", len(holders))
+	}
+	if !strings.Contains(string(out), "unknown block source") {
+		t.Errorf("missing unknown-block comment: %s", out)
+	}
+}
+
+func TestKVShowBlockMismatchedPairFailsClosed(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: a, key: b }
+`)
+	r := NewShortcodeRegistry()
+	// Opener with no closer.
+	body := []byte(`{{kv-show id="notes"}}no closer here`)
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	if len(holders) != 0 {
+		t.Errorf("holders = %d, want 0 for mismatched pair", len(holders))
+	}
+	// Opener should survive as literal (no expansion) since it was
+	// unmatched; inline pass then catches it as an unmatched block opener
+	// and emits an unknown-block comment.
+	if !strings.Contains(string(out), "unknown block source") {
+		t.Errorf("unmatched opener should emit unknown-block comment: %s", out)
+	}
+}
+
+func TestKVShowBlockInsideFencedCodePreservedLiterally(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: a, key: b }
+`)
+	r := NewShortcodeRegistry()
+	body := []byte("```markdown\n{{kv-show id=\"notes\"}}body{{/kv-show}}\n```\n")
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	if len(holders) != 0 {
+		t.Errorf("holders = %d, want 0: block inside fenced code must not expand", len(holders))
+	}
+	if !strings.Contains(string(out), `{{kv-show id="notes"}}`) {
+		t.Errorf("block opener inside fenced code should survive literally: %s", out)
+	}
+}
+
+func TestKVShowBlockInsideInlineCodePreservedLiterally(t *testing.T) {
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: a, key: b }
+`)
+	r := NewShortcodeRegistry()
+	body := []byte("Use `{{kv-show id=\"notes\"}}body{{/kv-show}}` in your page.")
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	if len(holders) != 0 {
+		t.Errorf("holders = %d, want 0: block inside inline code must not expand", len(holders))
+	}
+	if !strings.Contains(string(out), `{{kv-show id="notes"}}`) {
+		t.Errorf("block opener inside inline code should survive literally: %s", out)
+	}
+}
+
+func TestNestedKVShowBlocksRejectedFailClosed(t *testing.T) {
+	// Nested block openers: outer matches first closer; inner opener has
+	// no remaining closer and is treated as literal text, which the
+	// inline pass then catches and emits an unknown-block comment for.
+	fm := mustParse(t, `schemaVersion: 1
+title: t
+live:
+  - id: a
+    kv: { bucket: x, key: y }
+  - id: b
+    kv: { bucket: x, key: z }
+`)
+	r := NewShortcodeRegistry()
+	// Two closers present; outer opener consumes the first.
+	body := []byte(`{{kv-show id="a"}}outer {{kv-show id="b"}}inner{{/kv-show}}{{/kv-show}}`)
+	out, holders, err := r.ExpandAll(body, fm, allOK(fm), nopRenderBody)
+	if err != nil {
+		t.Fatalf("ExpandAll: %v", err)
+	}
+	// Outer block matches a→first closer; inner opener falls inside outer
+	// body range and is skipped. Second closer is unmatched. Result: one
+	// placeholder for the outer block; inner opener+body rendered as text.
+	final := string(Substitute(out, holders))
+	if !strings.Contains(final, `data-show="$a"`) {
+		t.Errorf("outer block should still produce data-show: %s", final)
+	}
+	// The inner opener inside the body should appear as literal markdown
+	// text inside the outer span (not expanded), since the inner opener
+	// was inside the outer body range when ExpandBlocks ran.
+	if strings.Contains(final, `data-show="$b"`) {
+		t.Errorf("nested inner block should NOT produce a data-show binding: %s", final)
+	}
+}
+
+func TestKVShowBlockViaFullRenderer(t *testing.T) {
+	// End-to-end: verify data-show survives goldmark + sanitizer via
+	// the placeholder mechanism, and that author-supplied data-show
+	// in the same page is stripped.
+	r := NewRenderer()
+	in := []byte(`---
+schemaVersion: 1
+title: t
+live:
+  - id: notes
+    kv: { bucket: docs, key: rn }
+---
+
+{{kv-show id="notes"}}This content is gated.{{/kv-show}}
+
+Author attempt: <span data-show="$evil">not allowed</span>
+`)
+	out, err := r.Render(in, okClasses("notes"))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	s := string(out.HTML)
+	if !strings.Contains(s, `data-show="$notes"`) {
+		t.Errorf("shortcode data-show missing: %s", s)
+	}
+	if strings.Contains(s, `data-show="$evil"`) {
+		t.Errorf("author data-show should be stripped: %s", s)
+	}
+}
+
 func TestParseAttrsHandlesQuotedAndBare(t *testing.T) {
 	got := parseAttrs(` id="hello world" key=plain other-thing="a"`)
 	if got["id"] != "hello world" {

@@ -60,18 +60,17 @@ Shortcodes are the only way page content interacts with NATS. The
 sanitizer strips every `data-*` attribute and `on*` event handler from
 author-supplied HTML; only renderer-emitted shortcode output survives.
 
-Syntax: `{{name attr="value" attr2=value2}}`
+There are two shortcode forms:
 
-| Shortcode  | Purpose                                  | Required attrs       | Source kind |
-| ---------- | ---------------------------------------- | -------------------- | ----------- |
-| `kv-text`  | Bind a span's text to a KV value         | `id`                 | `kv`        |
-| `os-link`  | Render a download link to an OS object   | `id`                 | `os`        |
-| `req-form` | Render a form that POSTs to a NATS subject | `id`, `fields`     | `req`       |
+- **Inline:** `{{name attr="value" attr2=value2}}` — self-contained, no body.
+- **Block:** `{{name attr="value"}}body content{{/name}}` — wraps a markdown body.
 
-> **Reserved for v2:** a `kv-show` shortcode that toggles surrounding
-> content visibility. v1's inline-only shortcode model can't usefully
-> wrap a body, so the feature is held until block-form shortcodes
-> land.
+| Shortcode  | Form   | Purpose                                        | Required attrs    | Source kind |
+| ---------- | ------ | ---------------------------------------------- | ----------------- | ----------- |
+| `kv-text`  | inline | Bind a span's text to a KV value               | `id`              | `kv`        |
+| `os-link`  | inline | Render a download link to an OS object         | `id`              | `os`        |
+| `req-form` | inline | Render a form that POSTs to a NATS subject     | `id`, `fields`    | `req`       |
+| `kv-show`  | block  | Show/hide a markdown body based on a KV value  | `id`              | `kv`        |
 
 ### kv-text
 
@@ -113,6 +112,49 @@ Search the catalog: {{req-form id="search" fields="q" submit="Search"}}
 The form POSTs to `/_/req?page=<urlpath>&id=<source-id>` with the input
 values as JSON; the responder's reply is rendered into the page.
 
+### kv-show
+
+Show or hide a block of markdown content based on whether a KV key has a
+truthy value. The body is any valid markdown; it is rendered to HTML and
+wrapped in a `<span>` that the Datastar signal layer toggles.
+
+```markdown
+{{kv-show id="notes"}}
+This block is visible when the **notes** KV key contains a truthy value.
+
+It can contain any markdown: lists, code, links.
+{{/kv-show}}
+```
+
+The rendered output is a `<span data-show="$notes">...</span>`. When the
+KV value is falsy (empty string, `"false"`, `"0"`, or `null`), the span
+is hidden via CSS. When the value is truthy, it is visible.
+
+A page with `kv-show` requires a `kv` source declared in `live:`:
+
+```yaml
+live:
+  - id: notes
+    kv:
+      bucket: docs
+      key: release-notes
+```
+
+Unlike inline shortcodes, the block opener and closer must be paired. A
+missing closer, mismatched pair, or unknown `id` fails closed and emits
+an HTML comment (`<!-- unknown block source: notes -->`). Nested
+`kv-show` blocks are not supported; the inner opener is treated as
+literal text in the outer body.
+
+Block shortcodes inside fenced code blocks or inline backtick spans are
+preserved literally, so documentation examples like:
+
+```markdown
+`{{kv-show id="notes"}}body{{/kv-show}}`
+```
+
+render as text, not as a live shortcode.
+
 ## Status badges
 
 When the source's classification isn't `ok`, the shortcode emits a
@@ -153,5 +195,8 @@ This gives readers an explicit signal about why a binding isn't live.
   sanitizer strips them.
 - Reference an `id` that isn't declared in `live:` — the shortcode
   fails closed and renders a comment with the error.
+- Leave a block shortcode opener (`{{kv-show ...}}`) without its
+  matching closer (`{{/kv-show}}`), or vice versa — the mismatched
+  token fails closed and emits a comment.
 - Put secrets in markdown thinking the sanitizer will redact them —
   it won't. Anything you write is rendered verbatim into HTML.

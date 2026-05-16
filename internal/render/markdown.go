@@ -77,7 +77,19 @@ func (r *Renderer) Render(source []byte, classes Classes) (*Output, error) {
 		return nil, err
 	}
 
-	expanded, holders, err := r.regs.Expand(body, fm, classes)
+	// renderBody converts raw markdown to safe HTML for use by block
+	// shortcode handlers (e.g. kv-show). It uses the same goldmark
+	// instance and sanitizer as the outer render so code highlighting
+	// and the sanitizer invariant both hold for block bodies.
+	renderBody := func(md []byte) ([]byte, error) {
+		var buf bytes.Buffer
+		if err := r.md.Convert(md, &buf); err != nil {
+			return nil, err
+		}
+		return r.pol.SanitizeBytes(buf.Bytes()), nil
+	}
+
+	expanded, holders, err := r.regs.ExpandAll(body, fm, classes, renderBody)
 	if err != nil {
 		return nil, err
 	}

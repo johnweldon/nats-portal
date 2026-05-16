@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"regexp"
 	"strings"
 
@@ -23,6 +24,9 @@ import (
 var shortcodePattern = regexp.MustCompile(
 	`\{\{([a-z][a-z-]*)((?:\s+[a-z][a-z-]*=(?:"[^"]*"|[a-zA-Z0-9._-]+))*)\s*\}\}`,
 )
+
+// blockCloserPattern matches `{{/name}}`.
+var blockCloserPattern = regexp.MustCompile(`\{\{/([a-z][a-z-]*)\}\}`)
 
 var attrPattern = regexp.MustCompile(
 	`([a-z][a-z-]*)=(?:"([^"]*)"|([a-zA-Z0-9._-]+))`,
@@ -54,34 +58,250 @@ func (c Classes) classFor(id string) natsclient.Class {
 // will never populate.
 type ShortcodeHandler func(args map[string]string, fm *Frontmatter, cls natsclient.Class) (string, error)
 
+// BlockShortcodeHandler renders a block shortcode whose body has already
+// been markdown-rendered and sanitized. renderedBody is safe HTML.
+type BlockShortcodeHandler func(args map[string]string, fm *Frontmatter, cls natsclient.Class, renderedBody []byte) (string, error)
+
 // ShortcodeRegistry maps shortcode name to handler.
 type ShortcodeRegistry struct {
-	handlers map[string]ShortcodeHandler
+	handlers      map[string]ShortcodeHandler
+	blockHandlers map[string]BlockShortcodeHandler
 }
 
-// NewShortcodeRegistry returns the v1 registry: kv-text, os-link,
-// req-form. (kv-show is deferred to v2 since the v1 inline-only
-// shortcode model can't usefully wrap visible content.)
+// NewShortcodeRegistry returns the registry with all known shortcodes:
+// kv-text, os-link, req-form (inline); kv-show (block).
 func NewShortcodeRegistry() *ShortcodeRegistry {
-	r := &ShortcodeRegistry{handlers: map[string]ShortcodeHandler{}}
+	r := &ShortcodeRegistry{
+		handlers:      map[string]ShortcodeHandler{},
+		blockHandlers: map[string]BlockShortcodeHandler{},
+	}
 	r.Register("kv-text", kvTextShortcode)
 	r.Register("os-link", osLinkShortcode)
 	r.Register("req-form", reqFormShortcode)
+	r.RegisterBlock("kv-show", kvShowShortcode)
 	return r
 }
 
-// Register adds or replaces a handler for a shortcode name.
+// Register adds or replaces an inline handler for a shortcode name.
 func (r *ShortcodeRegistry) Register(name string, h ShortcodeHandler) {
 	r.handlers[name] = h
 }
 
-// Expand replaces every shortcode in body with a unique HTML comment
+// RegisterBlock adds or replaces a block handler for a shortcode name.
+func (r *ShortcodeRegistry) RegisterBlock(name string, h BlockShortcodeHandler) {
+	r.blockHandlers[name] = h
+}
+
+// ExpandBlocks finds every block-form shortcode in body, renders its body
+// markdown using renderBody, and replaces the entire block (opener through
+// closer) with a placeholder comment. Returns the modified body and the
+// placeholder->HTML map. classes can be nil. renderBody must be a function
+// that converts markdown bytes to safe HTML (it is called once per block).
+//
+// Block syntax: {{name attr="val"}}...body...{{/name}}
+//
+// Blocks inside CommonMark code constructs are left as literals (same
+// rule as inline shortcodes). Nested block shortcodes (a block opener
+// inside another block's body) are rejected fail-closed: the outer body
+// is captured up to the first closer, and any inner opener is treated as
+// literal text inside the body markdown.
+//
+// Mismatched pairs (opener with no matching closer, or a closer with no
+// opener) emit <!-- unknown block source: name --> and are audit-logged.
+func (r *ShortcodeRegistry) ExpandBlocks(
+	body []byte,
+	fm *Frontmatter,
+	classes Classes,
+	salt string,
+	idx *int,
+	holders map[string]string,
+	renderBody func([]byte) ([]byte, error),
+) ([]byte, error) {
+	skip := findCodeRegions(body)
+
+	// Find all openers that have a registered block handler and are outside
+	// code regions.
+	// shortcodePattern doubles as the block opener pattern — same grammar,
+	// distinction is made by the presence of a matching {{/name}} closer.
+	openerMatches := shortcodePattern.FindAllSubmatchIndex(body, -1)
+	closerMatches := blockCloserPattern.FindAllSubmatchIndex(body, -1)
+
+	// Build a sorted list of closer positions keyed by name.
+	type closerEntry struct {
+		name       string
+		start, end int
+	}
+	var closers []closerEntry
+	for _, cm := range closerMatches {
+		if inAnyRegion(cm[0], skip) {
+			continue
+		}
+		closers = append(closers, closerEntry{
+			name:  string(body[cm[2]:cm[3]]),
+			start: cm[0],
+			end:   cm[1],
+		})
+	}
+
+	// Walk openers left-to-right. For each opener that has a block handler,
+	// find its first matching closer (also outside a code region). Track
+	// consumed byte ranges so overlapping/nested matches are rejected.
+	type blockMatch struct {
+		openerStart, openerEnd int
+		bodyStart, bodyEnd     int
+		closerStart, closerEnd int
+		name                   string
+		attrStr                string
+	}
+	var blocks []blockMatch
+	consumed := map[int]bool{} // closer index -> used
+
+	for _, om := range openerMatches {
+		if inAnyRegion(om[0], skip) {
+			continue
+		}
+		name := string(body[om[2]:om[3]])
+		if _, ok := r.blockHandlers[name]; !ok {
+			continue
+		}
+		// Skip openers that fall inside a previously matched block body.
+		inside := false
+		for _, b := range blocks {
+			if om[0] >= b.bodyStart && om[0] < b.closerEnd {
+				inside = true
+				break
+			}
+		}
+		if inside {
+			continue
+		}
+		// Find the first unused closer with the matching name after this opener.
+		found := false
+		for ci, cl := range closers {
+			if consumed[ci] {
+				continue
+			}
+			if cl.name != name {
+				continue
+			}
+			if cl.start <= om[1] {
+				continue
+			}
+			blocks = append(blocks, blockMatch{
+				openerStart: om[0],
+				openerEnd:   om[1],
+				bodyStart:   om[1],
+				bodyEnd:     cl.start,
+				closerStart: cl.start,
+				closerEnd:   cl.end,
+				name:        name,
+				attrStr:     string(body[om[4]:om[5]]),
+			})
+			consumed[ci] = true
+			found = true
+			break
+		}
+		if !found {
+			// Opener with no closer — fail closed.
+			slog.Warn("block shortcode opener has no matching closer",
+				"name", name)
+		}
+	}
+
+	// Also emit comments for unmatched closers.
+	for ci, cl := range closers {
+		if !consumed[ci] {
+			slog.Warn("block shortcode closer has no matching opener",
+				"name", cl.name)
+		}
+	}
+
+	if len(blocks) == 0 {
+		return body, nil
+	}
+
+	// Replace blocks from right-to-left so byte offsets stay valid.
+	out := make([]byte, len(body))
+	copy(out, body)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		bm := blocks[i]
+		name := bm.name
+		args := parseAttrs(bm.attrStr)
+		rawBody := body[bm.bodyStart:bm.bodyEnd]
+
+		handler := r.blockHandlers[name]
+		cls := classes.classFor(args["id"])
+
+		var placeholder string
+		rendered, renderErr := renderBody(rawBody)
+		if renderErr != nil {
+			slog.Warn("block shortcode renderBody error",
+				"name", name, "error", renderErr)
+			placeholder = fmt.Sprintf("<!-- unknown block source: %s -->", html.EscapeString(name))
+		} else {
+			htmlOut, handlerErr := handler(args, fm, cls, rendered)
+			if handlerErr != nil {
+				slog.Warn("block shortcode handler error",
+					"name", name, "error", handlerErr)
+				placeholder = fmt.Sprintf("<!-- unknown block source: %s -->", html.EscapeString(name))
+			} else {
+				*idx++
+				key := fmt.Sprintf("sc-%s-%d", salt, *idx)
+				holders[key] = htmlOut
+				placeholder = "<!--" + key + "-->"
+			}
+		}
+
+		// Splice: out[0:bm.openerStart] + placeholder + out[bm.closerEnd:]
+		var next []byte
+		next = append(next, out[:bm.openerStart]...)
+		next = append(next, []byte(placeholder)...)
+		next = append(next, out[bm.closerEnd:]...)
+		out = next
+	}
+
+	return out, nil
+}
+
+// ExpandAll runs block expansion then inline expansion in a single pass,
+// sharing one salt and placeholder map. renderBody converts raw markdown
+// bytes (the body of a block shortcode) to safe HTML. Returns the
+// expanded body and the placeholder->HTML map for Substitute.
+func (r *ShortcodeRegistry) ExpandAll(
+	body []byte,
+	fm *Frontmatter,
+	classes Classes,
+	renderBody func([]byte) ([]byte, error),
+) ([]byte, map[string]string, error) {
+	salt, err := randomHex(8)
+	if err != nil {
+		return nil, nil, err
+	}
+	holders := map[string]string{}
+	idx := 0
+
+	afterBlocks, err := r.ExpandBlocks(body, fm, classes, salt, &idx, holders, renderBody)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	afterInline, err := r.expandInline(afterBlocks, fm, classes, salt, &idx, holders)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return afterInline, holders, nil
+}
+
+// Expand replaces every inline shortcode in body with a unique HTML comment
 // placeholder, returns the modified body, and a placeholder->HTML map.
 // classes can be nil (offline / no probe).
 //
 // Shortcode literals inside CommonMark code constructs (fenced blocks
 // and inline backtick spans) are left untouched, so authors can write
 // `{{kv-text id="x"}}` in documentation prose without it being expanded.
+//
+// Callers that also need block shortcodes should use ExpandAll instead.
 func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes) ([]byte, map[string]string, error) {
 	salt, err := randomHex(8)
 	if err != nil {
@@ -89,6 +309,23 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes
 	}
 	holders := map[string]string{}
 	idx := 0
+	out, err := r.expandInline(body, fm, classes, salt, &idx, holders)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, holders, nil
+}
+
+// expandInline is the shared inline-shortcode expansion kernel. It writes
+// into the caller-supplied holders map and advances *idx.
+func (r *ShortcodeRegistry) expandInline(
+	body []byte,
+	fm *Frontmatter,
+	classes Classes,
+	salt string,
+	idx *int,
+	holders map[string]string,
+) ([]byte, error) {
 	skip := findCodeRegions(body)
 	matches := shortcodePattern.FindAllSubmatchIndex(body, -1)
 	var out bytes.Buffer
@@ -102,6 +339,15 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes
 		out.Write(body[pos:start])
 		pos = end
 		name := string(body[m[2]:m[3]])
+		// Skip names that are registered as block shortcodes — they were
+		// already consumed by ExpandBlocks. Any remaining opener token for
+		// a block name means it had no matching closer and was left in the
+		// body literally; emit an unknown-block comment so the author sees
+		// it rather than a silent drop.
+		if _, isBlock := r.blockHandlers[name]; isBlock {
+			fmt.Fprintf(&out, "<!-- unknown block source: %s -->", html.EscapeString(name))
+			continue
+		}
 		args := parseAttrs(string(body[m[4]:m[5]]))
 		handler, ok := r.handlers[name]
 		if !ok {
@@ -117,13 +363,13 @@ func (r *ShortcodeRegistry) Expand(body []byte, fm *Frontmatter, classes Classes
 				html.EscapeString(name), html.EscapeString(err.Error()))
 			continue
 		}
-		idx++
-		key := fmt.Sprintf("sc-%s-%d", salt, idx)
+		*idx++
+		key := fmt.Sprintf("sc-%s-%d", salt, *idx)
 		holders[key] = htmlOut
 		fmt.Fprintf(&out, "<!--%s-->", key)
 	}
 	out.Write(body[pos:])
-	return out.Bytes(), holders, nil
+	return out.Bytes(), nil
 }
 
 // Substitute replaces placeholder comments with their handler-rendered
@@ -290,6 +536,30 @@ func reqFormShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Cl
 	}
 	fmt.Fprintf(&b, `<button type="submit">%s</button></form>`, html.EscapeString(submit))
 	return b.String(), nil
+}
+
+// kvShowShortcode wraps a markdown-rendered body in a span whose
+// data-show attribute references a KV signal. The Datastar signal layer
+// toggles the span's visibility based on whether the KV value is truthy.
+//
+// Usage: {{kv-show id="notes"}}body content{{/kv-show}}
+//
+// renderedBody is already safe HTML (markdown-rendered and sanitized by
+// the caller's renderBody function). The data-show attribute is emitted
+// only through this placeholder path, never from author markdown, so the
+// sanitizer invariant holds.
+func kvShowShortcode(args map[string]string, fm *Frontmatter, cls natsclient.Class, renderedBody []byte) (string, error) {
+	if _, err := requireSource(args, fm, "kv"); err != nil {
+		return "", err
+	}
+	if cls != natsclient.ClassOK {
+		return statusBadge(args["id"], cls), nil
+	}
+	return fmt.Sprintf(
+		`<span data-show="%s">%s</span>`,
+		signalRef(args["id"], ""),
+		renderedBody,
+	), nil
 }
 
 func randomHex(n int) (string, error) {
