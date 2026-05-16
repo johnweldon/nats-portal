@@ -30,12 +30,13 @@ type Frontmatter struct {
 }
 
 // Source is one declared NATS source with a stable id used by shortcodes.
-// Exactly one of KV / OS / Req must be non-nil.
+// Exactly one of KV / OS / Req / Stream must be non-nil.
 type Source struct {
-	ID  string     `yaml:"id"`
-	KV  *KVSource  `yaml:"kv,omitempty"`
-	OS  *OSSource  `yaml:"os,omitempty"`
-	Req *ReqSource `yaml:"req,omitempty"`
+	ID     string        `yaml:"id"`
+	KV     *KVSource     `yaml:"kv,omitempty"`
+	OS     *OSSource     `yaml:"os,omitempty"`
+	Req    *ReqSource    `yaml:"req,omitempty"`
+	Stream *StreamSource `yaml:"stream,omitempty"`
 }
 
 // KVSource references a JetStream KV bucket and key. Watch defaults true.
@@ -73,6 +74,14 @@ func (s *OSSource) EffectiveOnChange() string {
 type ReqSource struct {
 	Subject string        `yaml:"subject"`
 	Timeout time.Duration `yaml:"timeout,omitempty"`
+}
+
+// StreamSource references a JetStream stream and an optional subject filter.
+// Used for in-page shortcodes that surface stream content; not for the
+// dynamic-mount stream kind (that's `mounts.StreamMount`).
+type StreamSource struct {
+	Name   string `yaml:"name"`
+	Filter string `yaml:"filter,omitempty"`
 }
 
 // SplitFrontmatter splits raw bytes into (frontmatter, body). Both may be
@@ -137,8 +146,11 @@ func (f *Frontmatter) validate() error {
 		if s.Req != nil {
 			kinds++
 		}
+		if s.Stream != nil {
+			kinds++
+		}
 		if kinds != 1 {
-			return fmt.Errorf("frontmatter: live[%d] (id=%q) must declare exactly one of kv/os/req (got %d)",
+			return fmt.Errorf("frontmatter: live[%d] (id=%q) must declare exactly one of kv/os/req/stream (got %d)",
 				i, s.ID, kinds)
 		}
 		if err := s.validate(); err != nil {
@@ -164,6 +176,10 @@ func (s Source) validate() error {
 	case s.Req != nil:
 		if s.Req.Subject == "" {
 			return errors.New("req requires subject")
+		}
+	case s.Stream != nil:
+		if s.Stream.Name == "" {
+			return errors.New("stream requires name")
 		}
 	}
 	return nil

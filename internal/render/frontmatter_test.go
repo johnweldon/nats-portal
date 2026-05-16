@@ -130,6 +130,49 @@ live:
 	}
 }
 
+func TestParseValidLiveStream(t *testing.T) {
+	yaml := `schemaVersion: 1
+title: Page
+live:
+  - id: feed
+    stream: { name: FEED, filter: 'a.>' }
+`
+	fm, err := Parse([]byte(yaml))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if fm.Live[0].Stream == nil || fm.Live[0].Stream.Name != "FEED" {
+		t.Fatalf("Stream not parsed: %+v", fm.Live[0])
+	}
+}
+
+func TestParseStreamRequiresName(t *testing.T) {
+	yaml := `schemaVersion: 1
+title: Page
+live:
+  - id: feed
+    stream: {}
+`
+	if _, err := Parse([]byte(yaml)); err == nil ||
+		!strings.Contains(err.Error(), "name") {
+		t.Fatalf("want name error, got %v", err)
+	}
+}
+
+func TestParseRejectsStreamPlusKV(t *testing.T) {
+	yaml := `schemaVersion: 1
+title: Page
+live:
+  - id: x
+    kv: { bucket: a, key: b }
+    stream: { name: F }
+`
+	if _, err := Parse([]byte(yaml)); err == nil ||
+		!strings.Contains(err.Error(), "exactly one") {
+		t.Fatalf("want one-of error, got %v", err)
+	}
+}
+
 func TestParseOSOnChangeValidation(t *testing.T) {
 	good := `schemaVersion: 1
 title: Page

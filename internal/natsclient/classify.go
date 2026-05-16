@@ -48,7 +48,8 @@ func Classify(err error) Class {
 		errors.Is(err, jetstream.ErrNoKeysFound),
 		errors.Is(err, jetstream.ErrObjectNotFound),
 		errors.Is(err, jetstream.ErrNoObjectsFound),
-		errors.Is(err, jetstream.ErrStreamNotFound):
+		errors.Is(err, jetstream.ErrStreamNotFound),
+		errors.Is(err, jetstream.ErrMsgNotFound):
 		return ClassMissing
 	case errors.Is(err, nats.ErrTimeout):
 		return ClassTransient
@@ -60,14 +61,26 @@ func Classify(err error) Class {
 	switch {
 	case strings.Contains(msg, "permission denied"),
 		strings.Contains(msg, "not authorized"),
-		strings.Contains(msg, "unauthorized"):
+		strings.Contains(msg, "unauthorized"),
+		strings.Contains(msg, "consumer create"),
+		strings.Contains(msg, "no responders on jetstream api"):
 		return ClassDenied
 	case strings.Contains(msg, "object not found"),
 		strings.Contains(msg, "no message found"),
 		strings.Contains(msg, "stream not found"),
 		strings.Contains(msg, "bucket not found"),
-		strings.Contains(msg, "key not found"):
+		strings.Contains(msg, "key not found"),
+		strings.Contains(msg, "message not found"):
 		return ClassMissing
 	}
 	return ClassTransient
+}
+
+// ClassifyStream maps stream-adapter errors to a Class. Stream errors
+// include the same auth/not-found sentinels as Classify, plus:
+//   - stream-not-found → ClassMissing
+//   - consumer-create-denied / no-responders-on-jetstream-api → ClassDenied
+//   - unrecognized → ClassTransient (safe default per package convention)
+func ClassifyStream(err error) Class {
+	return Classify(err)
 }

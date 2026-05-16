@@ -120,6 +120,44 @@ nats obj put documents ./handbook.pdf
 `/docs/` lists object name + size; `/docs/handbook.pdf` streams the
 bytes with the correct Content-Type.
 
+### Feed: a JetStream stream as messages-as-pages
+
+```yaml
+version: 1
+mounts:
+  - prefix: /feed/
+    publishedBy: ops@example
+    stream:
+      name: FEED
+      filter: 'feed.>'
+      orderBy: time-desc   # time-desc (default) | time-asc | seq-desc | seq-asc
+      limit: 50            # items shown on index (default 50, clamped to maxItems)
+      maxItems: 1000       # hard ceiling (default 1000)
+      indexAt: /feed/
+      indexTitle: Feed
+```
+
+Each message in the stream renders as a page. The body is rendered as
+markdown when the message header `Content-Type: text/markdown` is
+present; otherwise as preformatted text inside `<pre>`.
+
+Per-message URLs are `/<prefix>/seq-<N>` where `<N>` is the JetStream
+stream sequence number. The index displays the sequence and subject
+for each entry; the provenance line shows
+`Stream: <name>  ·  Seq: <N>  ·  Time: <UTC>  [·  Author: <Nats-Author>]  [·  Published by: <publishedBy>]`.
+
+Seed:
+
+```sh
+nats stream add --subjects 'feed.>' FEED
+nats pub feed.hello 'Hello' -H Content-Type:text/markdown -H Nats-Author:alice
+nats pub feed.update '# Update\n\nMore detail.' -H Content-Type:text/markdown
+```
+
+Same nil-classes posture as KV mounts: frontmatter `live:` declarations
+inside stream message bodies render as badges only -- they cannot open
+live SSE bindings.
+
 ## Security notes
 
 - **`keyAllow`** is the gate. The default `^[a-z0-9._/-]+$` rejects

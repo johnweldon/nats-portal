@@ -35,12 +35,13 @@ type Manifest struct {
 }
 
 // Mount is one declared URL-prefix-to-NATS-source binding. Exactly one
-// of KV / OS must be non-nil.
+// of KV / OS / Stream must be non-nil.
 type Mount struct {
-	Prefix      string   `yaml:"prefix"`
-	KV          *KVMount `yaml:"kv,omitempty"`
-	OS          *OSMount `yaml:"os,omitempty"`
-	PublishedBy string   `yaml:"publishedBy,omitempty"` // optional static attribution shown on index and KV pages
+	Prefix      string       `yaml:"prefix"`
+	KV          *KVMount     `yaml:"kv,omitempty"`
+	OS          *OSMount     `yaml:"os,omitempty"`
+	Stream      *StreamMount `yaml:"stream,omitempty"`
+	PublishedBy string       `yaml:"publishedBy,omitempty"` // optional static attribution shown on index and stream pages
 }
 
 // KVMount declares a KV bucket as a tree of pages.
@@ -62,6 +63,34 @@ type OSMount struct {
 	IndexTitle  string `yaml:"indexTitle,omitempty"`  // default: bucket name
 	OnChange    string `yaml:"onChange,omitempty"`    // ignore | notify (default)
 	MaxItems    int    `yaml:"maxItems,omitempty"`    // default 1000
+}
+
+// StreamMount declares a JetStream stream as a list of pages, one per
+// message. Exactly one of KV / OS / Stream must be non-nil on a Mount.
+//
+// Example sources.yaml entry:
+//
+//   - prefix: /feed/
+//     stream:
+//     name: FEED
+//     filter: feed.>
+//     orderBy: time-desc
+//     limit: 50
+//     itemUrl: "seq-{{.Sequence}}"
+//     maxItems: 1000
+//     pageSize: 50
+//     indexAt: /feed/
+//     indexTitle: Feed
+type StreamMount struct {
+	Name       string `yaml:"name"`                 // JetStream stream name (required)
+	Filter     string `yaml:"filter,omitempty"`     // subject filter (default: all subjects)
+	OrderBy    string `yaml:"orderBy,omitempty"`    // time-desc (default) | time-asc | seq-desc | seq-asc
+	Limit      int    `yaml:"limit,omitempty"`      // items shown on index (default 50)
+	ItemUrl    string `yaml:"itemUrl,omitempty"`    // Go template for per-message URL segment (default "seq-{{.Sequence}}")
+	IndexAt    string `yaml:"indexAt,omitempty"`    // default: same as Prefix
+	IndexTitle string `yaml:"indexTitle,omitempty"` // default: stream name
+	MaxItems   int    `yaml:"maxItems,omitempty"`   // hard ceiling (default 1000)
+	PageSize   int    `yaml:"pageSize,omitempty"`   // reserved for future pagination (default 50)
 }
 
 // LoadManifest reads ManifestFile from fsys, parses it, and validates.
@@ -210,8 +239,14 @@ func (m *Mount) validate() error {
 			return fmt.Errorf("os: %w", err)
 		}
 	}
+	if m.Stream != nil {
+		kinds++
+		if err := m.Stream.validate(); err != nil {
+			return fmt.Errorf("stream: %w", err)
+		}
+	}
 	if kinds != 1 {
-		return errors.New("must declare exactly one of kv/os")
+		return errors.New("must declare exactly one of kv/os/stream")
 	}
 	return nil
 }
@@ -237,6 +272,24 @@ func (o *OSMount) validate() error {
 		return err
 	}
 	return nil
+}
+
+func (s *StreamMount) validate() error {
+	if s.Name == "" {
+		return errors.New("missing name")
+	}
+	if err := validateStreamOrderBy(s.OrderBy); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateStreamOrderBy(mode string) error {
+	switch mode {
+	case "", "time-desc", "time-asc", "seq-desc", "seq-asc":
+		return nil
+	}
+	return fmt.Errorf("orderBy %q invalid (allowed: time-desc, time-asc, seq-desc, seq-asc)", mode)
 }
 
 func validateKeyToPath(mode string) error {

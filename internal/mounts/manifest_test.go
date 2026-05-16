@@ -121,6 +121,83 @@ mounts:
 	}
 }
 
+func TestParseManifestValidStream(t *testing.T) {
+	src := []byte(`version: 1
+mounts:
+  - prefix: /feed/
+    stream:
+      name: FEED
+      filter: 'feed.>'
+      orderBy: time-desc
+      limit: 25
+      indexAt: /feed/
+      indexTitle: Feed
+      maxItems: 500
+`)
+	m, err := ParseManifest(src)
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if m.Mounts[0].Stream == nil || m.Mounts[0].Stream.Name != "FEED" {
+		t.Errorf("stream mount not parsed: %+v", m.Mounts[0])
+	}
+	if m.Mounts[0].Stream.Limit != 25 {
+		t.Errorf("Limit: want 25, got %d", m.Mounts[0].Stream.Limit)
+	}
+}
+
+func TestParseManifestStreamRejectsMissingName(t *testing.T) {
+	src := []byte(`version: 1
+mounts:
+  - prefix: /feed/
+    stream: {}
+`)
+	if _, err := ParseManifest(src); err == nil ||
+		!strings.Contains(err.Error(), "name") {
+		t.Fatalf("want name error, got %v", err)
+	}
+}
+
+func TestParseManifestStreamRejectsBadOrderBy(t *testing.T) {
+	src := []byte(`version: 1
+mounts:
+  - prefix: /feed/
+    stream:
+      name: FEED
+      orderBy: random
+`)
+	if _, err := ParseManifest(src); err == nil ||
+		!strings.Contains(err.Error(), "orderBy") {
+		t.Fatalf("want orderBy error, got %v", err)
+	}
+}
+
+func TestParseManifestRejectsKVAndStream(t *testing.T) {
+	src := []byte(`version: 1
+mounts:
+  - prefix: /x/
+    kv: { bucket: a }
+    stream: { name: F }
+`)
+	if _, err := ParseManifest(src); err == nil ||
+		!strings.Contains(err.Error(), "exactly one") {
+		t.Fatalf("want one-of error, got %v", err)
+	}
+}
+
+func TestParseManifestRejectsOSAndStream(t *testing.T) {
+	src := []byte(`version: 1
+mounts:
+  - prefix: /x/
+    os: { bucket: b }
+    stream: { name: F }
+`)
+	if _, err := ParseManifest(src); err == nil ||
+		!strings.Contains(err.Error(), "exactly one") {
+		t.Fatalf("want one-of error, got %v", err)
+	}
+}
+
 func TestParseManifestRejectsBadOnChange(t *testing.T) {
 	cases := []struct {
 		name    string

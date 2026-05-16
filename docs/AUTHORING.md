@@ -44,15 +44,16 @@ live:
 
 ### `live` source kinds
 
-| Kind  | Required fields            | Optional fields                                                      |
-| ----- | -------------------------- | -------------------------------------------------------------------- |
-| `kv`  | `bucket`, `key`            | `watch` (default true)                                               |
-| `os`  | `bucket`, `object`         | `onChange` (`ignore` or `notify`, default `notify`)                  |
-| `req` | `subject`                  | `timeout` (e.g. `2s`; default 2s)                                    |
+| Kind     | Required fields    | Optional fields                                       |
+| -------- | ------------------ | ----------------------------------------------------- |
+| `kv`     | `bucket`, `key`    | `watch` (default true)                                |
+| `os`     | `bucket`, `object` | `onChange` (`ignore` or `notify`, default `notify`)   |
+| `req`    | `subject`          | `timeout` (e.g. `2s`; default 2s)                     |
+| `stream` | `name`             | `filter` (subject filter)                             |
 
 Each source has a stable `id`; shortcodes reference sources by `id`.
 IDs must be unique on a page. A source declares **exactly one** of
-`kv` / `os` / `req`.
+`kv` / `os` / `req` / `stream`.
 
 ## Shortcodes
 

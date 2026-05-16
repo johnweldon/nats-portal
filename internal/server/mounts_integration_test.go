@@ -386,3 +386,131 @@ func TestMount_NoNATSReturns503OnIndex(t *testing.T) {
 		t.Errorf("status = %d, want 503 (no NATS)", w.Code)
 	}
 }
+
+// seedStream publishes the given messages (in order) to a stream named
+// 'name' that filters on 'subjects'. Each message can include headers.
+func seedStream(t *testing.T, fix *nats.Conn, name string, subjects []string, msgs []*nats.Msg) {
+	t.Helper()
+	ctx := context.Background()
+	js, err := jetstream.New(fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
+		Name:     name,
+		Subjects: subjects,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if _, err := js.PublishMsg(ctx, m); err != nil {
+			t.Fatalf("PublishMsg: %v", err)
+		}
+	}
+}
+
+func TestStreamMount_IndexListsMessagesWithProvenance(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /feed/
+    publishedBy: ops@example
+    stream:
+      name: FEED
+      filter: 'feed.>'
+`)
+	seedStream(t, fix, "FEED", []string{"feed.>"}, []*nats.Msg{
+		{Subject: "feed.hello", Data: []byte("first"), Header: nats.Header{"Nats-Author": []string{"alice"}}},
+		{Subject: "feed.world", Data: []byte("second")},
+	})
+
+	idx := httpGet(t, ts, httpSrv, "/feed/")
+	defer idx.Body.Close()
+	body, _ := io.ReadAll(idx.Body)
+	s := string(body)
+
+	// Both messages should appear with their sequences.
+	if !strings.Contains(s, "/feed/seq-1") || !strings.Contains(s, "/feed/seq-2") {
+		t.Errorf("index missing seq-1/seq-2 links:\n%s", s)
+	}
+	// Authored message must contain Author: alice.
+	if !strings.Contains(s, "Author: alice") {
+		t.Errorf("index missing Author: alice:\n%s", s)
+	}
+	// PublishedBy from mount should appear at least once.
+	if !strings.Contains(s, "Published by: ops@example") {
+		t.Errorf("index missing publishedBy:\n%s", s)
+	}
+	// Stream/Seq provenance shape should appear.
+	if !strings.Contains(s, "Stream: FEED") || !strings.Contains(s, "Seq: 1") {
+		t.Errorf("index missing stream/seq provenance:\n%s", s)
+	}
+}
+
+func TestStreamMount_MarkdownMessageRenders(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /feed/
+    stream:
+      name: FEED
+`)
+	seedStream(t, fix, "FEED", []string{"FEED.>"}, []*nats.Msg{
+		{
+			Subject: "FEED.post",
+			Data:    []byte("# Hello\n\nMarkdown body."),
+			Header:  nats.Header{"Content-Type": []string{"text/markdown"}},
+		},
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/feed/seq-1")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	if !strings.Contains(s, "<h1>Hello</h1>") {
+		t.Errorf("expected markdown-rendered <h1>Hello</h1>:\n%s", s)
+	}
+	if !strings.Contains(s, "Stream: FEED") || !strings.Contains(s, "Seq: 1") {
+		t.Errorf("expected provenance line:\n%s", s)
+	}
+}
+
+func TestStreamMount_NonMarkdownMessageRendersPre(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /feed/
+    stream:
+      name: FEED
+`)
+	seedStream(t, fix, "FEED", []string{"FEED.>"}, []*nats.Msg{
+		{Subject: "FEED.raw", Data: []byte("plain <bytes>")},
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/feed/seq-1")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+	if !strings.Contains(s, "<pre>plain &lt;bytes&gt;</pre>") {
+		t.Errorf("expected HTML-escaped <pre>; got:\n%s", s)
+	}
+}
+
+func TestStreamMount_BadSequenceURL404s(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /feed/
+    stream:
+      name: FEED
+`)
+	seedStream(t, fix, "FEED", []string{"FEED.>"}, []*nats.Msg{
+		{Subject: "FEED.x", Data: []byte("x")},
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/feed/not-a-seq")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+}

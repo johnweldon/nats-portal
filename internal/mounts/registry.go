@@ -25,6 +25,8 @@ func (e *Entry) MaxItems() int {
 		return e.Mount.KV.MaxItems
 	case e.Mount.OS != nil && e.Mount.OS.MaxItems > 0:
 		return e.Mount.OS.MaxItems
+	case e.Mount.Stream != nil && e.Mount.Stream.MaxItems > 0:
+		return e.Mount.Stream.MaxItems
 	}
 	return defaultMaxItems
 }
@@ -39,6 +41,8 @@ func (e *Entry) IndexAt() string {
 		return e.Mount.KV.IndexAt
 	case e.Mount.OS != nil && e.Mount.OS.IndexAt != "":
 		return e.Mount.OS.IndexAt
+	case e.Mount.Stream != nil && e.Mount.Stream.IndexAt != "":
+		return e.Mount.Stream.IndexAt
 	}
 	return e.Mount.Prefix
 }
@@ -56,6 +60,11 @@ func (e *Entry) IndexTitle() string {
 			return e.Mount.OS.IndexTitle
 		}
 		return e.Mount.OS.Bucket
+	case e.Mount.Stream != nil:
+		if e.Mount.Stream.IndexTitle != "" {
+			return e.Mount.Stream.IndexTitle
+		}
+		return e.Mount.Stream.Name
 	}
 	return ""
 }
