@@ -29,15 +29,42 @@ const pageWrapperHeadFmt = `<!doctype html>
 </nav>
 `
 
-const pageWrapperSuffix = `
-<script src="/static/js/site.js"></script>
-</body>
-</html>
-`
+// pageWrapperSuffix returns the closing page chrome including the
+// connection identity tile (B1) injected just before </body>.
+func (s *Server) pageWrapperSuffix() string {
+	return s.connIdentityTile() + "\n<script src=\"/static/js/site.js\"></script>\n</body>\n</html>\n"
+}
+
+// connIdentityTile returns a small HTML fragment showing the active NATS
+// connection identity. Uses only data already on the live *nats.Conn and
+// the resolved Auth -- no JWT parsing, no new deps.
+func (s *Server) connIdentityTile() string {
+	if s.NATS == nil || !s.NATS.Available() {
+		return `<footer class="conn-identity conn-identity--offline"><span class="conn-mode">offline</span></footer>`
+	}
+	nc, err := s.NATS.Conn()
+	if err != nil {
+		return `<footer class="conn-identity conn-identity--offline"><span class="conn-mode">offline</span></footer>`
+	}
+	auth := s.NATS.Auth()
+	mode := auth.Mode()
+	connURL := html.EscapeString(nc.ConnectedUrl())
+	cluster := html.EscapeString(nc.ConnectedClusterName())
+	var b strings.Builder
+	fmt.Fprintf(&b, `<footer class="conn-identity"><span class="conn-mode">%s</span>`, html.EscapeString(mode))
+	if connURL != "" {
+		fmt.Fprintf(&b, ` <span class="conn-url">%s</span>`, connURL)
+	}
+	if cluster != "" {
+		fmt.Fprintf(&b, ` <span class="conn-cluster">cluster: %s</span>`, cluster)
+	}
+	b.WriteString(`</footer>`)
+	return b.String()
+}
 
 // reloadMetaTag returns the marker site.js looks for to decide whether
 // to open the long-lived /_/reload SSE. We only emit it when the
-// watcher is actually watching something — otherwise every page would
+// watcher is actually watching something -- otherwise every page would
 // hold a browser connection slot for an SSE that can never fire,
 // which on HTTP/1.1 burns one of the browser's 6 per-origin slots.
 func (s *Server) reloadMetaTag() string {
@@ -99,7 +126,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(title), s.reloadMetaTag())
 	_, _ = w.Write(body)
-	_, _ = w.Write([]byte(pageWrapperSuffix))
+	_, _ = w.Write([]byte(s.pageWrapperSuffix()))
 }
 
 // injectPageParam rewrites shortcode-emitted endpoint URLs to include
