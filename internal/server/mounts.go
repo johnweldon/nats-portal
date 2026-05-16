@@ -106,6 +106,9 @@ func (s *Server) handleMountIndex(w http.ResponseWriter, r *http.Request, e *mou
 			}
 			provenance := fmt.Sprintf("From bucket: %s  ·  Object: %s  ·  Updated: %s",
 				e.Mount.OS.Bucket, info.Name, info.UpdatedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
+			if author := info.Metadata["Nats-Author"]; author != "" {
+				provenance += "  ·  Author: " + author
+			}
 			if e.Mount.PublishedBy != "" {
 				provenance += "  ·  Published by: " + e.Mount.PublishedBy
 			}

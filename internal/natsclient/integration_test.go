@@ -5,10 +5,12 @@ package natsclient_test
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/johnweldon/nats-portal/internal/natsclient"
 	"github.com/johnweldon/nats-portal/internal/natstest"
@@ -205,5 +207,65 @@ func TestProbeCacheIntegration(t *testing.T) {
 	// fakeProber test.)
 	if got := cache.ProbeKV(ctx, cli, "docs", "k"); got != natsclient.ClassOK {
 		t.Errorf("cached = %q", got)
+	}
+}
+
+// TestObjInfoMetadata verifies that ObjInfo.Metadata is populated from
+// jetstream.ObjectMeta.Metadata and that OSInfo/OSList both surface it.
+func TestObjInfoMetadata(t *testing.T) {
+	cli, fix, cleanup := newClientForServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	js, err := jetstream.New(fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := js.CreateObjectStore(ctx, jetstream.ObjectStoreConfig{Bucket: "artifacts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Put an object with Metadata["Nats-Author"] set.
+	_, err = store.Put(ctx, jetstream.ObjectMeta{
+		Name:     "manual.pdf",
+		Metadata: map[string]string{"Nats-Author": "alice"},
+	}, strings.NewReader("pdf content"))
+	if err != nil {
+		t.Fatalf("store.Put: %v", err)
+	}
+
+	// OSInfo should carry the metadata.
+	info, err := cli.OSInfo(ctx, "artifacts", "manual.pdf")
+	if err != nil {
+		t.Fatalf("OSInfo: %v", err)
+	}
+	if got := info.Metadata["Nats-Author"]; got != "alice" {
+		t.Errorf("OSInfo Metadata[Nats-Author] = %q, want alice", got)
+	}
+
+	// OSList should carry the same metadata on each entry.
+	infos, err := cli.OSList(ctx, "artifacts", 10)
+	if err != nil {
+		t.Fatalf("OSList: %v", err)
+	}
+	if len(infos) != 1 {
+		t.Fatalf("OSList len = %d, want 1", len(infos))
+	}
+	if got := infos[0].Metadata["Nats-Author"]; got != "alice" {
+		t.Errorf("OSList[0] Metadata[Nats-Author] = %q, want alice", got)
+	}
+
+	// An object without metadata should not panic; Metadata is nil-safe.
+	_, err = store.Put(ctx, jetstream.ObjectMeta{Name: "readme.txt"}, strings.NewReader("text"))
+	if err != nil {
+		t.Fatalf("store.Put (no meta): %v", err)
+	}
+	noMeta, err := cli.OSInfo(ctx, "artifacts", "readme.txt")
+	if err != nil {
+		t.Fatalf("OSInfo (no meta): %v", err)
+	}
+	if noMeta.Metadata["Nats-Author"] != "" {
+		t.Errorf("expected empty Nats-Author for object with no metadata")
 	}
 }

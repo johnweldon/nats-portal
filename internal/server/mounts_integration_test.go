@@ -3,15 +3,79 @@
 package server
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/johnweldon/nats-portal/internal/mounts"
 )
+
+// TestOSMount_ProvenanceLineIncludesAuthor verifies that the OS mount index
+// page renders the provenance note with "Author: <name>" when
+// Metadata["Nats-Author"] is set on the object, and omits it when absent.
+func TestOSMount_ProvenanceLineIncludesAuthor(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /docs/
+    os:
+      bucket: artifacts
+`)
+	ctx := context.Background()
+	js, err := jetstream.New(fix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := js.CreateObjectStore(ctx, jetstream.ObjectStoreConfig{Bucket: "artifacts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Object with Nats-Author metadata.
+	_, err = store.Put(ctx, jetstream.ObjectMeta{
+		Name:     "manual.pdf",
+		Metadata: map[string]string{"Nats-Author": "alice"},
+	}, strings.NewReader("pdf content"))
+	if err != nil {
+		t.Fatalf("store.Put (with author): %v", err)
+	}
+
+	// Object without author metadata.
+	_, err = store.Put(ctx, jetstream.ObjectMeta{
+		Name: "readme.txt",
+	}, strings.NewReader("text"))
+	if err != nil {
+		t.Fatalf("store.Put (no author): %v", err)
+	}
+
+	idx := httpGet(t, ts, httpSrv, "/docs/")
+	defer idx.Body.Close()
+	body, _ := io.ReadAll(idx.Body)
+	s := string(body)
+
+	// Provenance note for the authored object must contain Author: alice.
+	if !strings.Contains(s, "Author: alice") {
+		t.Errorf("index missing Author: alice in provenance note:\n%s", s)
+	}
+
+	// The non-authored object must NOT include any Author: segment.
+	// Extract the <li> for readme.txt and check it.
+	if idx := strings.Index(s, "readme.txt"); idx >= 0 {
+		// Grab a reasonable window around the entry.
+		window := s[idx:]
+		if end := strings.Index(window, "</li>"); end > 0 {
+			window = window[:end]
+		}
+		if strings.Contains(window, "Author:") {
+			t.Errorf("readme.txt entry should not contain Author: segment:\n%s", window)
+		}
+	}
+}
 
 // installMounts attaches a parsed manifest to the test server. Called
 // after newWiredTestServer; the registry pointer is read per-request,

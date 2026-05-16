@@ -15,7 +15,8 @@ type ObjInfo struct {
 	Size        uint64
 	Digest      string
 	Description string
-	ContentType string // from object metadata Headers["Content-Type"]
+	ContentType string            // from object metadata Headers["Content-Type"]
+	Metadata    map[string]string // from jetstream.ObjectMeta.Metadata (typed, not raw headers)
 	UpdatedAt   time.Time
 }
 
@@ -101,6 +102,7 @@ func toObjInfo(bucket string, i *jetstream.ObjectInfo) *ObjInfo {
 		Size:        i.Size,
 		Digest:      i.Digest,
 		Description: i.Description,
+		Metadata:    i.Metadata,
 		UpdatedAt:   i.ModTime,
 	}
 	if vs, ok := i.Headers["Content-Type"]; ok && len(vs) > 0 {
