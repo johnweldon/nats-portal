@@ -27,7 +27,70 @@ handler. Default level is INFO; pass `-v` for DEBUG.
 | `mount key rejected` (DEBUG) | `bucket`, `key`                   | Key excluded by `keyAllow`              |
 | `content watcher error` | `err`                                  | fsnotify error                          |
 
+## Audit log
+
+Each NATS access probe will emit a structured slog line tagged `audit=true`
+once the implementation pass (see "Current state and follow-up items" below)
+lands. These lines are distinct from request-timing and error lines and are
+intended for export to a log aggregator. The schema below is pinned now so
+v3 distributed-audit tooling has a stable contract to build against.
+
+### Schema
+
+| Attribute               | Type   | Description                                                     |
+| ----------------------- | ------ | --------------------------------------------------------------- |
+| `audit`                 | bool   | Always `true`. Use this to filter audit lines from other output |
+| `subject`               | string | NATS subject affected (e.g., `$KV.docs.>`, `$O.artifacts.>`)   |
+| `class`                 | string | One of `ok`, `denied`, `missing`, `transient`                   |
+| `kind`                  | string | One of `kv`, `os`, `stream`, `req`                              |
+| `bucket_or_stream`      | string | Bucket name (KV/OS) or stream name                              |
+| `key_or_object_or_seq`  | string | KV key, OS object name, or stream message sequence number       |
+| `latency_ms`            | int64  | Operation duration in milliseconds                              |
+| `page`                  | string | URL of the page that triggered the access, when known           |
+
+Example (formatted for readability):
+
+```
+level=INFO msg="nats access" audit=true kind=kv bucket_or_stream=docs \
+  key_or_object_or_seq=welcome subject="$KV.docs.welcome" \
+  class=ok latency_ms=3 page=/wiki/welcome
+```
+
+### Current state and follow-up items
+
+No `audit=true` lines are emitted yet. The schema above pins the target
+shape; the implementation pass that adds the slog calls must match it
+exactly. File locations where audit calls belong, based on the current
+probe surface:
+
+- `internal/natsclient/probe.go` -- `ProbeKV`, `ProbeOS`, `ProbeReq`
+  are the natural call sites; each returns a `Class` and has the
+  bucket/key/subject information needed to emit a complete audit line.
+- `internal/natsclient/kv.go:33` -- `KVProbe` has duration information
+  if the slog call is placed after the timed operation.
+- `internal/natsclient/objstore.go:35` -- `OSProbe`, same pattern.
+- `internal/natsclient/reqreply.go:50` -- `ReqProbe`, same pattern.
+
+The `page` attribute requires the probe call sites to accept a page URL
+argument (or a context value). Probe callers in `internal/server/` have
+the request path available; thread it through when implementing.
+
 ## Common errors
+
+### Silent 403 from a curl POST
+
+If a scripted POST returns 403 with body `Forbidden` and the server log
+shows `origin rejected`, the request included an `Origin` header that
+doesn't match the listen address. Add `-H "Origin: http://127.0.0.1:<port>"`
+to match what a same-origin browser would send.
+
+Note that the binary intentionally accepts POST requests with *no* `Origin`
+header on loopback -- most CLI HTTP clients (curl, wget, httpie) don't send
+one. A browser-initiated cross-origin POST is still rejected: the
+`SameSite=Strict` session cookie prevents the browser from including the
+cookie at all, and `originCheck` rejects any non-empty `Origin` that
+doesn't match the bound address. The two mechanisms reinforce each other;
+neither alone is sufficient.
 
 ### `bind: bind host must be loopback`
 

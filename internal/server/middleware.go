@@ -87,6 +87,7 @@ func originCheck(listenAt string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			// No-Origin POSTs are allowed: non-browser clients (curl, scripted health checks) on loopback don't send Origin.
 			origin := r.Header.Get("Origin")
 			if origin != "" && origin != expected {
 				slog.Warn("origin rejected", "origin", origin, "expected", expected, "path", r.URL.Path)
