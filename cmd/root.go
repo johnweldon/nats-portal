@@ -42,16 +42,20 @@ func Execute(args []string) int {
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	var (
-		natsCtx    = fs.String("context", "", "NATS context name (loads ~/.config/nats/context/<name>.json)")
-		natsURL    = fs.String("server", "", "NATS server URL (overrides context url; e.g. nats://host:4222)")
-		creds      = fs.String("creds", "", "path to NATS user .creds file (JWT bundle)")
-		nkey       = fs.String("nkey", "", "path to NATS nkey seed file")
-		user       = fs.String("user", "", "NATS username (paired with -password)")
-		password   = fs.String("password", "", "NATS password")
-		token      = fs.String("token", "", "NATS bearer token")
-		port       = fs.Int("port", 0, "TCP port; 0 = ephemeral (OS picks)")
-		contentDir = fs.String("content-dir", "", "override content directory (default: ./content if present)")
-		verbose    = fs.Bool("v", false, "verbose: slog at DEBUG (default INFO)")
+		natsCtx     = fs.String("context", "", "NATS context name (loads ~/.config/nats/context/<name>.json)")
+		natsURL     = fs.String("server", "", "NATS server URL (overrides context url; e.g. nats://host:4222)")
+		creds       = fs.String("creds", "", "path to NATS user .creds file (JWT bundle)")
+		nkey        = fs.String("nkey", "", "path to NATS nkey seed file")
+		user        = fs.String("user", "", "NATS username (paired with -password)")
+		password    = fs.String("password", "", "NATS password")
+		token       = fs.String("token", "", "NATS bearer token")
+		port        = fs.Int("port", 0, "TCP port; 0 = ephemeral (OS picks)")
+		contentDir  = fs.String("content-dir", "", "override content directory (default: ./content if present)")
+		verbose     = fs.Bool("v", false, "verbose: slog at DEBUG (default INFO)")
+		bundleBkt   = fs.String("bundle", "", "OS bucket to pull bundle.tgz from")
+		bundlePoll  = fs.Duration("bundle-poll", 5*time.Minute, "bundle poll interval")
+		bundleTO    = fs.Duration("bundle-poll-timeout", 30*time.Second, "hard startup timeout for the first bundle pull")
+		trustBundle = fs.Bool("trust-bundle-config", false, "honor sources.yaml from the bundle layer (default off)")
 	)
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -78,21 +82,46 @@ func runServe(args []string) int {
 		return exitRuntime
 	}
 
-	auth, err := natsclient.ResolveAuth(*natsCtx, *natsURL, *creds, *nkey, *user, *password, *token)
+	natsAuth, err := natsclient.ResolveAuth(*natsCtx, *natsURL, *creds, *nkey, *user, *password, *token)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "nats auth: %v\n", err)
 		return exitConfig
 	}
-	natsCli := natsclient.New(auth)
+	natsCli := natsclient.New(natsAuth)
 	defer natsCli.Close()
 	if natsCli.Available() {
 		slog.Info(
 			"NATS configured",
-			"url", auth.URL,
-			"mode", auth.Mode(),
+			"url", natsAuth.URL,
+			"mode", natsAuth.Mode(),
 		)
 	} else {
 		slog.Info("NATS offline (no -context/-server/NATS_URL set)")
+	}
+
+	// Bundle pull: attempt the first pull within the startup timeout.
+	// On failure or NATS-offline, fall back to embed.FS silently.
+	if *bundleBkt != "" && natsCli.Available() {
+		acctHash := contentpkg.AccountHash(natsAuth.Mode(), authIdentifier(natsAuth))
+		cfg := contentpkg.BundleConfig{
+			Bucket:      *bundleBkt,
+			PollEvery:   *bundlePoll,
+			PollTimeout: *bundleTO,
+			AuthHash:    acctHash,
+		}
+		pullCtx, pullCancel := context.WithTimeout(context.Background(), cfg.PollTimeout)
+		dir, pullErr := contentpkg.PullBundle(pullCtx, natsCli, cfg)
+		pullCancel()
+		if pullErr != nil {
+			slog.Warn(
+				"bundle: first pull failed; falling back to embed.FS",
+				"bucket", *bundleBkt,
+				"err", pullErr,
+			)
+		} else {
+			layered.SetBundleDir(dir)
+			slog.Info("bundle: loaded", "bucket", *bundleBkt, "dir", dir)
+		}
 	}
 
 	ln, err := loopbackListener(*port)
@@ -101,7 +130,7 @@ func runServe(args []string) int {
 		return exitConfig
 	}
 
-	manifest, err := mounts.LoadManifest(layered)
+	manifest, err := mounts.LoadManifestWithBundle(layered, *bundleBkt, *trustBundle)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load %s: %v\n", mounts.ManifestFile, err)
 		return exitConfig
@@ -143,6 +172,18 @@ func runServe(args []string) int {
 		BaseContext: func(_ net.Listener) context.Context { return ctx },
 	}
 
+	// Background bundle poll loop (skipped if no bundle configured).
+	if *bundleBkt != "" && natsCli.Available() {
+		acctHash := contentpkg.AccountHash(natsAuth.Mode(), authIdentifier(natsAuth))
+		cfg := contentpkg.BundleConfig{
+			Bucket:      *bundleBkt,
+			PollEvery:   *bundlePoll,
+			PollTimeout: *bundleTO,
+			AuthHash:    acctHash,
+		}
+		go bundlePollLoop(ctx, natsCli, cfg, layered)
+	}
+
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpsrv.Serve(ln) }()
 
@@ -164,6 +205,54 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return exitRuntime
 	}
+}
+
+// bundlePollLoop polls for bundle updates every cfg.PollEvery.
+// It updates the layered FS in place when a new digest is available.
+func bundlePollLoop(ctx context.Context, getter contentpkg.OSGetter, cfg contentpkg.BundleConfig, layered *contentpkg.Layered) {
+	ticker := time.NewTicker(cfg.PollEvery)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pullCtx, cancel := context.WithTimeout(ctx, cfg.PollTimeout)
+			dir, err := contentpkg.PullBundle(pullCtx, getter, cfg)
+			cancel()
+			if err != nil {
+				slog.Warn("bundle: poll pull failed", "bucket", cfg.Bucket, "err", err)
+				continue
+			}
+			if dir != layered.BundleDir() {
+				layered.SetBundleDir(dir)
+				slog.Info("bundle: updated", "bucket", cfg.Bucket, "dir", dir)
+			}
+		}
+	}
+}
+
+// authIdentifier returns the most specific identifier for the auth mode,
+// used to compute the per-identity cache path segment.
+func authIdentifier(a natsclient.Auth) string {
+	switch a.Mode() {
+	case "creds":
+		return a.Creds
+	case "nkey":
+		return a.NKey
+	case "userpass":
+		return a.User
+	case "token":
+		// Use first 8 chars of token to avoid embedding the full secret.
+		if len(a.Token) > 8 {
+			return a.Token[:8]
+		}
+		return a.Token
+	case "mtls":
+		return a.TLSCert
+	}
+	// anonymous or context: use URL as identifier.
+	return a.URL
 }
 
 func configureLogger(verbose bool) {

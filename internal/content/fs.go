@@ -1,6 +1,7 @@
 // Package content owns the layered file system that backs the site:
-// an optional override directory next to the binary, falling back to
-// the compiled-in embed.FS. The override always wins.
+// an optional override directory next to the binary, an optional bundle
+// layer pulled from a NATS Object Store bucket, and the compiled-in
+// embed.FS. The layered priority is: override > bundle > embed.
 package content
 
 import (
@@ -11,10 +12,11 @@ import (
 	"sort"
 )
 
-// Layered is an fs.FS over [override-dir, embed.FS]. If override is the
-// zero value, only the embed.FS layer is consulted.
+// Layered is an fs.FS over [override-dir, bundle-dir, embed.FS]. If a
+// layer path is the zero value, that layer is skipped.
 type Layered struct {
 	override string // absolute path; "" if no override layer
+	bundle   string // absolute path to extracted bundle cache dir; "" if none
 	embedded fs.FS
 }
 
@@ -42,13 +44,39 @@ func NewLayered(overrideDir string, embedded fs.FS) (*Layered, error) {
 // OverrideDir returns the absolute path of the override layer, or "" if none.
 func (l *Layered) OverrideDir() string { return l.override }
 
-// Open implements fs.FS. Override is consulted first; embed is the fallback.
+// SetBundleDir records the extracted bundle cache directory. Callers
+// invoke this after a successful PullBundle. Pass "" to clear the layer.
+func (l *Layered) SetBundleDir(dir string) { l.bundle = dir }
+
+// BundleDir returns the current bundle layer directory, or "" if none.
+func (l *Layered) BundleDir() string { return l.bundle }
+
+// osDirFS is a thin fs.FS wrapper around an OS directory.
+type osDirFS string
+
+func (d osDirFS) Open(name string) (fs.File, error) {
+	return os.Open(filepath.Join(string(d), filepath.FromSlash(name)))
+}
+
+// Open implements fs.FS. Layers are consulted in priority order:
+// override > bundle > embed.
 func (l *Layered) Open(name string) (fs.File, error) {
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
+	// Override layer.
 	if l.override != "" {
 		f, err := os.Open(filepath.Join(l.override, filepath.FromSlash(name)))
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	// Bundle layer.
+	if l.bundle != "" {
+		f, err := os.Open(filepath.Join(l.bundle, filepath.FromSlash(name)))
 		if err == nil {
 			return f, nil
 		}
@@ -59,19 +87,30 @@ func (l *Layered) Open(name string) (fs.File, error) {
 	return l.embedded.Open(name)
 }
 
-// ReadDir merges directory entries from both layers. Override entries
-// shadow embed entries with the same name. Result is sorted.
+// ReadDir merges directory entries from all active layers. Higher-priority
+// layers shadow lower-priority layers for entries with the same name.
+// Result is sorted.
 func (l *Layered) ReadDir(name string) ([]fs.DirEntry, error) {
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrInvalid}
 	}
 	seen := map[string]fs.DirEntry{}
-	if l.override != "" {
-		if entries, err := os.ReadDir(filepath.Join(l.override, filepath.FromSlash(name))); err == nil {
+
+	readOSDir := func(dir string) {
+		if entries, err := os.ReadDir(filepath.Join(dir, filepath.FromSlash(name))); err == nil {
 			for _, e := range entries {
-				seen[e.Name()] = e
+				if _, exists := seen[e.Name()]; !exists {
+					seen[e.Name()] = e
+				}
 			}
 		}
+	}
+
+	if l.override != "" {
+		readOSDir(l.override)
+	}
+	if l.bundle != "" {
+		readOSDir(l.bundle)
 	}
 	if entries, err := fs.ReadDir(l.embedded, name); err == nil {
 		for _, e := range entries {
@@ -79,9 +118,10 @@ func (l *Layered) ReadDir(name string) ([]fs.DirEntry, error) {
 				seen[e.Name()] = e
 			}
 		}
-	} else if l.override == "" {
+	} else if l.override == "" && l.bundle == "" {
 		return nil, err
 	}
+
 	out := make([]fs.DirEntry, 0, len(seen))
 	for _, e := range seen {
 		out = append(out, e)

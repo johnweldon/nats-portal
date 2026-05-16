@@ -8,9 +8,14 @@
 package mounts
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -59,11 +64,30 @@ type OSMount struct {
 	MaxItems    int    `yaml:"maxItems,omitempty"`    // default 1000
 }
 
-// LoadManifest reads ManifestFile from the layered FS, parses it, and
-// validates. Returns nil with no error if the file is absent (the
-// embedded site doesn't ship a manifest by default and that's fine --
-// the binary just has no dynamic mounts).
+// LoadManifest reads ManifestFile from fsys, parses it, and validates.
+// Returns nil with no error if the file is absent.
+//
+// For callers that need bundle-layer trust enforcement, use
+// LoadManifestWithBundle instead.
 func LoadManifest(fsys fs.FS) (*Manifest, error) {
+	return LoadManifestWithBundle(fsys, "", false)
+}
+
+// BundleLayerer is satisfied by *content.Layered; used to detect whether
+// the manifest file was served from the bundle layer vs the override or embed.
+type BundleLayerer interface {
+	BundleDir() string
+	Open(string) (fs.File, error)
+}
+
+// LoadManifestWithBundle reads ManifestFile from fsys. When bundleBucket is
+// non-empty, it checks whether the manifest originates from the bundle layer
+// (by probing bundleLayerer.BundleDir()). If it does and trustBundle is
+// false, the bundle manifest is rejected with a logged INFO line (audit=true).
+// If trustBundle is true, a prominent INFO line is logged naming the source.
+//
+// Returns nil with no error if the file is absent.
+func LoadManifestWithBundle(fsys fs.FS, bundleBucket string, trustBundle bool) (*Manifest, error) {
 	b, err := fs.ReadFile(fsys, ManifestFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -71,7 +95,66 @@ func LoadManifest(fsys fs.FS) (*Manifest, error) {
 		}
 		return nil, fmt.Errorf("read %s: %w", ManifestFile, err)
 	}
+
+	// Detect whether the manifest came from the bundle layer.
+	if bundleBucket != "" {
+		fromBundle := manifestFromBundle(fsys, b)
+		if fromBundle {
+			if !trustBundle {
+				slog.Info(
+					"bundle: ignoring sources.yaml from bundle (use -trust-bundle-config to enable)",
+					"audit", true,
+					"bucket", bundleBucket,
+				)
+				return nil, nil
+			}
+			// Compute a short digest of the manifest content for the audit log.
+			import_sha256 := sha256Content(b)
+			slog.Info(
+				"bundle: honoring sources.yaml from bundle",
+				"audit", true,
+				"bucket", bundleBucket,
+				"digest_prefix", import_sha256,
+			)
+		}
+	}
+
 	return ParseManifest(b)
+}
+
+// manifestFromBundle reports whether the manifest in fsys originates from
+// the bundle layer. It does so by checking if fsys implements BundleLayerer
+// and, if so, whether the file is readable directly from the bundle dir.
+func manifestFromBundle(fsys fs.FS, content []byte) bool {
+	bl, ok := fsys.(BundleLayerer)
+	if !ok {
+		return false
+	}
+	dir := bl.BundleDir()
+	if dir == "" {
+		return false
+	}
+	// Read from the bundle dir directly to compare.
+	bundleFS := &bundleDirFS{dir: dir}
+	bc, err := fs.ReadFile(bundleFS, ManifestFile)
+	if err != nil {
+		return false
+	}
+	return string(bc) == string(content)
+}
+
+// bundleDirFS is a minimal fs.FS over an OS directory, used only inside
+// manifestFromBundle to avoid importing the content package (cycle).
+type bundleDirFS struct{ dir string }
+
+func (d *bundleDirFS) Open(name string) (fs.File, error) {
+	return os.Open(filepath.Join(d.dir, filepath.FromSlash(name)))
+}
+
+// sha256Content returns the first 8 hex chars of sha256(b).
+func sha256Content(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])[:8]
 }
 
 // ParseManifest validates and returns a Manifest from raw YAML bytes.
