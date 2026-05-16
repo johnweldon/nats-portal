@@ -79,10 +79,14 @@ func (s *Server) handleMountIndex(w http.ResponseWriter, r *http.Request, e *mou
 				slog.Debug("mount key rejected", "bucket", e.Mount.KV.Bucket, "key", k)
 				continue
 			}
-			page.Items = append(page.Items, mounts.IndexItem{
+			item := mounts.IndexItem{
 				URL:   e.Mount.Prefix + path,
 				Label: k,
-			})
+			}
+			if e.Mount.PublishedBy != "" {
+				item.Provenance = "Published by: " + e.Mount.PublishedBy
+			}
+			page.Items = append(page.Items, item)
 		}
 	case e.Mount.OS != nil:
 		infos, err := s.NATS.OSList(r.Context(), e.Mount.OS.Bucket, max+1)
@@ -100,10 +104,16 @@ func (s *Server) handleMountIndex(w http.ResponseWriter, r *http.Request, e *mou
 				slog.Debug("mount object rejected", "bucket", e.Mount.OS.Bucket, "name", info.Name)
 				continue
 			}
+			provenance := fmt.Sprintf("From bucket: %s  ·  Object: %s  ·  Updated: %s",
+				e.Mount.OS.Bucket, info.Name, info.UpdatedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
+			if e.Mount.PublishedBy != "" {
+				provenance += "  ·  Published by: " + e.Mount.PublishedBy
+			}
 			page.Items = append(page.Items, mounts.IndexItem{
-				URL:   e.Mount.Prefix + info.Name,
-				Label: info.Name,
-				Note:  fmt.Sprintf("%d bytes", info.Size),
+				URL:        e.Mount.Prefix + info.Name,
+				Label:      info.Name,
+				Note:       fmt.Sprintf("%d bytes", info.Size),
+				Provenance: provenance,
 			})
 		}
 	}
@@ -112,7 +122,7 @@ func (s *Server) handleMountIndex(w http.ResponseWriter, r *http.Request, e *mou
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(page.Title), s.reloadMetaTag())
 	_, _ = w.Write(body)
-	_, _ = w.Write([]byte(pageWrapperSuffix))
+	_, _ = w.Write([]byte(s.pageWrapperSuffix()))
 }
 
 // handleKVMountPage fetches the KV value for the URL-derived key and
@@ -157,17 +167,27 @@ func (s *Server) handleKVMountPage(w http.ResponseWriter, r *http.Request, e *mo
 	if title == "" {
 		title = key
 	}
+	provenance := fmt.Sprintf("From bucket: %s  ·  Key: %s  ·  Rev: %d",
+		e.Mount.KV.Bucket, key, v.Rev)
+	if e.Mount.PublishedBy != "" {
+		provenance += "  ·  Published by: " + e.Mount.PublishedBy
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, pageWrapperHeadFmt, html.EscapeString(title), s.reloadMetaTag())
 	_, _ = w.Write(out.HTML)
-	_, _ = w.Write([]byte(pageWrapperSuffix))
+	fmt.Fprintf(w, "<p class=\"provenance\">%s</p>", html.EscapeString(provenance))
+	_, _ = w.Write([]byte(s.pageWrapperSuffix()))
 }
 
 // handleOSMountObject streams an OS object as a download. Mirrors the
 // /_/dl handler but with the bucket and object name resolved from the
 // mount + URL suffix instead of frontmatter.
 func (s *Server) handleOSMountObject(w http.ResponseWriter, r *http.Request, e *mounts.Entry, suffix string) {
-	if !e.PathMap.AllowKey(suffix) {
+	// Use PathToKey for consistency with handleKVMountPage. OS PathMap is
+	// always identity mode so PathToKey(s) == AllowKey(s)+passthrough, but
+	// routing through the same code path aids future drift detection.
+	name, ok := e.PathMap.PathToKey(suffix)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -176,7 +196,7 @@ func (s *Server) handleOSMountObject(w http.ResponseWriter, r *http.Request, e *
 		return
 	}
 	ctx := r.Context()
-	info, err := s.NATS.OSInfo(ctx, e.Mount.OS.Bucket, suffix)
+	info, err := s.NATS.OSInfo(ctx, e.Mount.OS.Bucket, name)
 	if err != nil {
 		writeNATSStatus(w, err)
 		return
@@ -193,10 +213,10 @@ func (s *Server) handleOSMountObject(w http.ResponseWriter, r *http.Request, e *
 		w.Header().Set("ETag", `"`+info.Digest+`"`)
 	}
 	w.Header().Set("Content-Disposition",
-		fmt.Sprintf(`inline; filename=%q`, suffix))
+		fmt.Sprintf(`inline; filename=%q`, name))
 
-	if err := s.NATS.OSGet(ctx, e.Mount.OS.Bucket, suffix, w); err != nil {
-		slog.Error("mount os stream", "bucket", e.Mount.OS.Bucket, "object", suffix, "err", err)
+	if err := s.NATS.OSGet(ctx, e.Mount.OS.Bucket, name, w); err != nil {
+		slog.Error("mount os stream", "bucket", e.Mount.OS.Bucket, "object", name, "err", err)
 	}
 }
 
@@ -211,7 +231,7 @@ func (s *Server) writeMountListError(w http.ResponseWriter, r *http.Request, err
 		fmt.Fprintf(w, pageWrapperHeadFmt, "Restricted", s.reloadMetaTag())
 		_, _ = w.Write([]byte(`<p><span class="badge badge-restricted">[restricted]</span> ` +
 			`This mount is not accessible with your current credentials.</p>`))
-		_, _ = w.Write([]byte(pageWrapperSuffix))
+		_, _ = w.Write([]byte(s.pageWrapperSuffix()))
 	case natsclient.ClassMissing:
 		http.NotFound(w, r)
 	default:

@@ -8,9 +8,10 @@ import (
 
 // IndexItem is one row on a generated mount index page.
 type IndexItem struct {
-	URL   string // absolute path including the mount prefix
-	Label string // display text (HTML-escaped at render time)
-	Note  string // optional secondary text (size, date, content-type, etc.)
+	URL        string // absolute path including the mount prefix
+	Label      string // display text (HTML-escaped at render time)
+	Note       string // optional secondary text (size, date, content-type, etc.)
+	Provenance string // optional source attribution line (HTML-escaped at render time)
 }
 
 // IndexPage carries the data passed to the index template.
@@ -50,6 +51,9 @@ func RenderIndexHTML(p IndexPage) []byte {
 		)
 		if it.Note != "" {
 			fmt.Fprintf(&b, ` <small>%s</small>`, html.EscapeString(it.Note))
+		}
+		if it.Provenance != "" {
+			fmt.Fprintf(&b, `<br><small class="provenance">%s</small>`, html.EscapeString(it.Provenance))
 		}
 		b.WriteString(`</li>`)
 	}

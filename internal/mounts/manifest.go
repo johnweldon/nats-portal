@@ -32,9 +32,10 @@ type Manifest struct {
 // Mount is one declared URL-prefix-to-NATS-source binding. Exactly one
 // of KV / OS must be non-nil.
 type Mount struct {
-	Prefix string   `yaml:"prefix"`
-	KV     *KVMount `yaml:"kv,omitempty"`
-	OS     *OSMount `yaml:"os,omitempty"`
+	Prefix      string   `yaml:"prefix"`
+	KV          *KVMount `yaml:"kv,omitempty"`
+	OS          *OSMount `yaml:"os,omitempty"`
+	PublishedBy string   `yaml:"publishedBy,omitempty"` // optional static attribution shown on index and KV pages
 }
 
 // KVMount declares a KV bucket as a tree of pages.
