@@ -65,13 +65,14 @@ schema and shortcode reference.
 
 ### Documentation
 
-| Path                                       | What it covers                                   |
-| ------------------------------------------ | ------------------------------------------------ |
-| [docs/USAGE.md](docs/USAGE.md)             | CLI reference, env vars, exit codes, auth modes  |
-| [docs/AUTHORING.md](docs/AUTHORING.md)     | Frontmatter schema, every shortcode with example |
-| [docs/SOURCES.md](docs/SOURCES.md)         | `sources.yaml` schema, KV/OS mounts              |
-| [docs/SECURITY.md](docs/SECURITY.md)       | Threat model, trust boundaries, recommended NATS perms |
-| [docs/OPERATIONS.md](docs/OPERATIONS.md)   | Audit log fields, troubleshooting, common errors |
+| Path                                           | What it covers                                          |
+| ---------------------------------------------- | ------------------------------------------------------- |
+| [docs/USAGE.md](docs/USAGE.md)                 | CLI reference, env vars, exit codes, auth modes         |
+| [docs/AUTHORING.md](docs/AUTHORING.md)         | Frontmatter schema, every shortcode with example        |
+| [docs/SOURCES.md](docs/SOURCES.md)             | `sources.yaml` schema, KV/OS mounts                    |
+| [docs/SECURITY.md](docs/SECURITY.md)           | Threat model, trust boundaries, recommended NATS perms  |
+| [docs/OPERATIONS.md](docs/OPERATIONS.md)       | Audit log fields, troubleshooting, common errors        |
+| [docs/FEDERATION.md](docs/FEDERATION.md)       | Bucket naming, header conventions, v2 non-goals         |
 
 ### Project status
 
