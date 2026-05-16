@@ -63,59 +63,58 @@ func (c *Client) StreamList(ctx context.Context, name, filter, orderBy string, l
 	if filter != "" {
 		cfg.FilterSubjects = []string{filter}
 	}
-	// Fetch oldest-first so we can apply limit from the tail for time-desc.
-	// For time-asc / seq-asc we want the oldest first anyway.
-	// For time-desc / seq-desc we reverse after fetching.
 	consumer, err := stream.OrderedConsumer(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 
+	// Single FetchNoWait: returns up to `limit` messages currently
+	// available without blocking. We do NOT loop because OrderedConsumer
+	// may re-deliver messages on subsequent FetchNoWait calls (it resets
+	// to recover from gaps) -- a loop produces duplicates. Callers that
+	// need more than `limit` per request must call again with a higher
+	// limit (bounded by MaxItems at the mount layer).
+	batch, err := consumer.FetchNoWait(limit)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uint64]bool, limit)
 	var msgs []StreamMsg
-	for len(msgs) < limit {
-		batch, err := consumer.FetchNoWait(min(limit-len(msgs), 256))
-		if err != nil {
-			return nil, err
+	for m := range batch.Messages() {
+		meta, mErr := m.Metadata()
+		if mErr != nil {
+			slog.Debug("stream message metadata error", "name", name, "err", mErr)
+			continue
 		}
-		count := 0
-		for m := range batch.Messages() {
-			meta, mErr := m.Metadata()
-			if mErr != nil {
-				slog.Debug("stream message metadata error", "name", name, "err", mErr)
-				continue
-			}
-			msgs = append(msgs, StreamMsg{
-				Sequence: meta.Sequence.Stream,
-				Subject:  m.Subject(),
-				Data:     m.Data(),
-				Headers:  nats.Header(m.Headers()),
-				Time:     meta.Timestamp,
-			})
-			count++
+		if seen[meta.Sequence.Stream] {
+			continue
 		}
-		if err := batch.Error(); err != nil {
-			// partial batch is fine; stop reading
-			break
-		}
-		if count == 0 {
-			// no more messages available
-			break
-		}
+		seen[meta.Sequence.Stream] = true
+		msgs = append(msgs, StreamMsg{
+			Sequence: meta.Sequence.Stream,
+			Subject:  m.Subject(),
+			Data:     m.Data(),
+			Headers:  nats.Header(m.Headers()),
+			Time:     meta.Timestamp,
+		})
+	}
+	if err := batch.Error(); err != nil {
+		// partial batch is acceptable; what we have is what we return
+		slog.Debug("stream batch error (returning partial)", "name", name, "err", err)
 	}
 
-	// Apply ordering.
+	// OrderedConsumer delivery order is not guaranteed to match seq across
+	// filtered subjects, so apply an explicit sort regardless of the
+	// requested ordering.
 	switch orderBy {
-	case "time-asc", "seq-asc":
-		// already in ascending order (ordered consumer delivers oldest-first)
-	case "time-desc", "seq-desc", "":
-		// reverse in place
-		for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
-			msgs[i], msgs[j] = msgs[j], msgs[i]
-		}
-	case "time-asc-explicit":
-		sort.SliceStable(msgs, func(i, j int) bool {
-			return msgs[i].Time.Before(msgs[j].Time)
-		})
+	case "time-asc":
+		sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Time.Before(msgs[j].Time) })
+	case "seq-asc":
+		sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Sequence < msgs[j].Sequence })
+	case "seq-desc":
+		sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Sequence > msgs[j].Sequence })
+	case "time-desc", "":
+		sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].Time.After(msgs[j].Time) })
 	}
 
 	return msgs, nil
