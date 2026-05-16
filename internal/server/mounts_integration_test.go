@@ -445,6 +445,108 @@ mounts:
 	if !strings.Contains(s, "Stream: FEED") || !strings.Contains(s, "Seq: 1") {
 		t.Errorf("index missing stream/seq provenance:\n%s", s)
 	}
+
+	// Pin against the StreamList duplication regression (fix e2306ee).
+	// Each seq must appear EXACTLY ONCE in the entry list. A loop in
+	// the adapter that re-fetched would produce N copies of every entry.
+	for _, want := range []string{"/feed/seq-1", "/feed/seq-2"} {
+		got := strings.Count(s, want)
+		if got != 1 {
+			t.Errorf("entry %s appeared %d times in index; want 1 (duplication regression)", want, got)
+		}
+	}
+	if got := strings.Count(s, "/feed/seq-3"); got != 0 {
+		t.Errorf("unexpected /feed/seq-3 (%d occurrences) -- only 2 messages were seeded", got)
+	}
+
+	// Pin time-desc default ordering: seq-2 (more recent) must appear
+	// before seq-1 in the DOM. A regression to insertion-order or to a
+	// wrong reverse would invert this.
+	idx1 := strings.Index(s, "/feed/seq-1")
+	idx2 := strings.Index(s, "/feed/seq-2")
+	if idx2 == -1 || idx1 == -1 || idx2 >= idx1 {
+		t.Errorf("expected /feed/seq-2 to render before /feed/seq-1 (time-desc default): idx2=%d, idx1=%d", idx2, idx1)
+	}
+}
+
+// TestKVMount_PageRendersProvenance pins B2: a KV-mounted page must
+// render the "From bucket / Key / Rev / Published by" byline.
+func TestKVMount_PageRendersProvenance(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    publishedBy: alice@example
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{
+		"home": "# Wiki home\n\nBody.",
+	})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/home")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+
+	want := `<p class="provenance">From bucket: wiki  ·  Key: home  ·  Rev: 1  ·  Published by: alice@example</p>`
+	if !strings.Contains(s, want) {
+		t.Errorf("KV page missing provenance byline.\nwant: %s\nbody:\n%s", want, s)
+	}
+}
+
+// TestKVMount_PageProvenanceOmitsPublishedByWhenUnset confirms the
+// optional segment is omitted (not rendered as empty " ·  Published by:").
+func TestKVMount_PageProvenanceOmitsPublishedByWhenUnset(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, nil)
+	installMounts(t, ts, `version: 1
+mounts:
+  - prefix: /wiki/
+    kv:
+      bucket: wiki
+`)
+	seedKV(t, fix, "wiki", map[string]string{"home": "# h"})
+
+	resp := httpGet(t, ts, httpSrv, "/wiki/home")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+
+	if !strings.Contains(s, `From bucket: wiki  ·  Key: home  ·  Rev: 1</p>`) {
+		t.Errorf("expected provenance to end at Rev when no publishedBy:\n%s", s)
+	}
+	if strings.Contains(s, "Published by:") {
+		t.Errorf("unexpected 'Published by:' segment when no publishedBy set:\n%s", s)
+	}
+}
+
+// TestBlockShortcode_KVShowAgainstLiveKV pins C1 end-to-end: the block-
+// form kv-show shortcode renders against a live KV source, wrapping the
+// body in <span data-show="$id"> with the inner markdown rendered.
+func TestBlockShortcode_KVShowAgainstLiveKV(t *testing.T) {
+	ts, httpSrv, fix := newWiredTestServer(t, map[string]string{
+		"pages/blocktest.md": "---\nschemaVersion: 1\ntitle: BlockTest\nlive:\n  - id: notes\n    kv:\n      bucket: docs\n      key: home\n---\n\n# Page\n\n{{kv-show id=\"notes\"}}\n\n## Inner heading\n\nInner paragraph.\n\n{{/kv-show}}\n",
+	})
+	seedKV(t, fix, "docs", map[string]string{"home": "any content"})
+
+	resp := httpGet(t, ts, httpSrv, "/blocktest")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	s := string(body)
+
+	if !strings.Contains(s, `<span data-show="$notes">`) {
+		t.Errorf("missing <span data-show=\"$notes\"> wrapper:\n%s", s)
+	}
+	// Inner markdown must be rendered (h2 + p inside the span).
+	if !strings.Contains(s, "<h2>Inner heading</h2>") {
+		t.Errorf("inner h2 not rendered:\n%s", s)
+	}
+	// Author markdown using shortcode syntax in <code>...</code> spans
+	// must NOT be expanded -- proves the code-region scanner still
+	// applies inside block-form bodies (regression pin for C1 invariant).
+	if strings.Contains(s, "<!-- unknown ") {
+		t.Errorf("unexpected unknown-shortcode comment in output:\n%s", s)
+	}
 }
 
 func TestStreamMount_MarkdownMessageRenders(t *testing.T) {

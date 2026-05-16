@@ -136,3 +136,26 @@ func TestInjectPageParamLeavesOtherURLsAlone(t *testing.T) {
 		t.Errorf("external URL was rewritten: %s", got)
 	}
 }
+
+// TestHandlePage_FooterIdentityTilePresent pins B1: every rendered page
+// must include a <footer class="conn-identity"> tile. In offline mode
+// (no NATS) the tile reads "offline"; with NATS it shows the resolved
+// auth mode and connected URL. A regression would silently drop the
+// tile and operators wouldn't notice without visual inspection.
+func TestHandlePage_FooterIdentityTilePresent(t *testing.T) {
+	ts := newTestServer(t, map[string]string{
+		"pages/index.md": "# hi",
+	})
+	w := ts.do(http.MethodGet, "/", nil, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `<footer class="conn-identity`) {
+		t.Errorf("body missing footer identity tile:\n%s", body)
+	}
+	// newTestServer has no NATS wired -- expect the offline rendering.
+	if !strings.Contains(body, "offline") {
+		t.Errorf("expected offline mode in tile (no NATS configured):\n%s", body)
+	}
+}

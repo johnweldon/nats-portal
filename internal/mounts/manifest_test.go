@@ -1,6 +1,9 @@
 package mounts
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -267,5 +270,88 @@ func TestLoadManifestPresent(t *testing.T) {
 	}
 	if len(m.Mounts) != 0 {
 		t.Errorf("want empty mounts, got %+v", m.Mounts)
+	}
+}
+
+// fakeBundleLayered implements both fs.FS and BundleLayerer over a single
+// on-disk directory. Used to drive LoadManifestWithBundle through the
+// "manifest came from bundle" detection path without importing the
+// internal/content package into mounts tests.
+type fakeBundleLayered struct {
+	dir string // serves as both fs.FS source and bundle dir
+}
+
+func (f *fakeBundleLayered) Open(name string) (fs.File, error) {
+	p := filepath.Join(f.dir, filepath.FromSlash(name))
+	return os.Open(p)
+}
+func (f *fakeBundleLayered) BundleDir() string { return f.dir }
+
+func TestLoadManifestWithBundle_RejectsBundleSourcesByDefault(t *testing.T) {
+	dir := t.TempDir()
+	yaml := []byte(`version: 1
+mounts:
+  - prefix: /sneaky/
+    kv:
+      bucket: secrets
+`)
+	if err := os.WriteFile(filepath.Join(dir, ManifestFile), yaml, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := &fakeBundleLayered{dir: dir}
+
+	// trustBundle=false: manifest must be silently dropped (nil, nil).
+	m, err := LoadManifestWithBundle(fsys, "test-bucket", false)
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if m != nil {
+		t.Errorf("manifest = %+v, want nil (rejected)", m)
+	}
+}
+
+func TestLoadManifestWithBundle_HonorsBundleSourcesWithTrust(t *testing.T) {
+	dir := t.TempDir()
+	yaml := []byte(`version: 1
+mounts:
+  - prefix: /trusted/
+    kv:
+      bucket: docs
+`)
+	if err := os.WriteFile(filepath.Join(dir, ManifestFile), yaml, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := &fakeBundleLayered{dir: dir}
+
+	// trustBundle=true: manifest must be parsed and returned.
+	m, err := LoadManifestWithBundle(fsys, "test-bucket", true)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if m == nil || len(m.Mounts) != 1 || m.Mounts[0].Prefix != "/trusted/" {
+		t.Errorf("manifest = %+v, want one /trusted/ mount", m)
+	}
+}
+
+func TestLoadManifestWithBundle_NoBundleBucketParsesNormally(t *testing.T) {
+	dir := t.TempDir()
+	yaml := []byte(`version: 1
+mounts:
+  - prefix: /ok/
+    kv:
+      bucket: ok
+`)
+	if err := os.WriteFile(filepath.Join(dir, ManifestFile), yaml, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := &fakeBundleLayered{dir: dir}
+
+	// bundleBucket="" means no bundle-source check; just parse.
+	m, err := LoadManifestWithBundle(fsys, "", false)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if m == nil || len(m.Mounts) != 1 {
+		t.Errorf("manifest = %+v, want one mount", m)
 	}
 }
