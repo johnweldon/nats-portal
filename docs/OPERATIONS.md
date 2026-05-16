@@ -136,6 +136,46 @@ The bucket/key/object/responder does not exist. Either it hasn't been
 seeded yet or the binary is connected to a different account/domain
 than the one holding the data.
 
+### `-bundle` set but bundled `sources.yaml` doesn't take effect
+
+The `./content/` directory next to the binary is auto-resolved as the
+override layer when `-content-dir` is not passed. The layered FS
+priority is `override > bundle > embed`, so the override's
+`sources.yaml` shadows the bundle's. The bundle's *page* content still
+loads (files merge per-path), but mount configuration coming from the
+bundle is masked.
+
+If you intend to use `sources.yaml` from a `-trust-bundle-config`
+bundle, either:
+
+- run the binary from a directory without `./content/`, e.g.
+  `cd /tmp && /path/to/site -bundle <bucket> -trust-bundle-config`, or
+- pass `-content-dir` pointing at an empty directory.
+
+The startup log shows `dynamic mounts loaded count=N` so you can tell
+whether your expected mounts loaded.
+
+### OS object's `Nats-Author` doesn't render in the provenance line
+
+A4's provenance line reads from `jetstream.ObjectMeta.Metadata` (the
+typed `map[string]string`), not from `nats.Header` (the raw header
+map). The `nats` CLI's `-H Header:Value` flag populates raw headers
+only; there is no CLI flag for the typed `Metadata` field as of
+nats.go v1.51.0.
+
+To publish an object with author metadata that the portal will surface:
+
+```go
+store.Put(ctx, jetstream.ObjectMeta{
+    Name:     "manual.pdf",
+    Metadata: map[string]string{"Nats-Author": "alice"},
+}, body)
+```
+
+The mount-level `publishedBy` field in `sources.yaml` is the
+CLI-friendly fallback: it shows on every entry of the mount without
+needing per-object metadata.
+
 ## Hot reload
 
 When `-content-dir` (defaults to `./content` if present) holds a file

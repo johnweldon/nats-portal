@@ -1,126 +1,137 @@
-# v2 backlog
+# v3 backlog
 
-v1 is complete (see git log). The full plan that drove v1 lives at
-`~/.claude/plans/i-have-the-essentials-typed-allen.md`; this file
-captures what's left for v2 in a form a future session can pick up
-from cold.
+v2 is complete. The work shipped in commits `b5af614..5d5260f` against
+the plan at `~/.claude/plans/refresh-on-this-project-hidden-rabbit.md`:
 
-## Confirmed deferrals (intentional v1 cuts)
+- A1: `docs/FEDERATION.md`
+- A2: OS bundle pull (`-bundle`, `-bundle-poll`, `-trust-bundle-config`,
+  `-bundle-poll-timeout`)
+- A3: stream mount kind + `live: stream:` source kind
+- A4: `ObjInfo.Metadata` surfaced as `Author:` in OS provenance
+- B1: connection identity footer tile
+- B2: provenance rendering + `publishedBy` on Mount
+- B3: NATS-access audit-log schema pinned in docs
+- C1: block-form shortcodes, `kv-show` reinstated
+- C2: PathMap consistency, originCheck doc, readSSEEvent cleanup
+- Mutation-tested test backfill (`5d5260f`)
 
-These were named-and-scoped in the v1 plan as v2 work. They have no
-hidden surprises; pick whichever has the most user value next.
+This file is now the v3 backlog. The session that picks it up should
+reconfirm the locked v3 vision in memory
+(`~/.claude/projects/-Users-weldon-build-projects-tools-nats-portal/memory/project_v2_vision_constraints.md`)
+before scoping any of these items — several are explicit non-goals
+under the current direction.
 
-### Stream mounts (high impact, medium effort)
+## Confirmed v3 candidates
 
-A `stream:` source kind in both `sources.yaml` mounts and per-page
-frontmatter `live:`. Each enumerated message renders as a page.
+These were explicitly named in the v2 plan as v3 work. Pick by user
+value; none have hidden dependencies on each other.
 
-- Schema sketch in the v1 plan under "Dynamic page mounts"
-- `internal/mounts/streammount.go` and `internal/natsclient/stream.go`
-  are the new files
-- Wire into `internal/server/mounts.go` dispatch (`handleMountIndex`)
-- Add a third arm to the `KV != nil` / `OS != nil` type-switches in
-  `Entry.MaxItems()`, `Entry.IndexAt()`, `Entry.IndexTitle()` in
-  `internal/mounts/registry.go:22-61` — these are easy to miss
-- Open question: per-message URL shape (`/<prefix>/seq-<N>` is the
-  plan default; `itemUrl` template maybe)
+### NKey-signed assets / publisher signature verification
 
-### `./site` runtime bundle pull (`-bundle`, `-bundle-poll`, `-trust-bundle-config`)
+Per-asset signatures so a reader can verify a published artifact's
+origin independent of which NATS server delivered it. The locked v2
+constraint kept this out (NATS perms only); v3 enters when there's
+real demand or a real threat model. Touch points: the existing
+`ObjInfo.Metadata` and stream `Headers` already give surfaces for a
+`Nats-Signature` convention; a verifier wraps the existing render
+path.
 
-Pull a tarball from a NATS Object Store bucket at startup, cache under
-`~/.cache/nats-portal/<bundle>/<digest>/`, layer above `./content/` in
-the FS priority chain. Plan section: "Layered content FS".
+### Union / publisher-prefix-multiplexed KV mounts
 
-- Atomic temp-file + rename for the cache write (don't leave half-pulls)
-- `sources.yaml` from a bundle is rejected unless `-trust-bundle-config`
-  (the prod-binary-must-not-be-reconfigured-by-NATS rule)
-- Bundle pulls use the user's same NATS creds (consistent identity)
+Aggregate multiple KV buckets under a single URL prefix
+(`/wiki/` → `[wiki-alice, wiki-bob, wiki-carol]`). Requires a
+collision policy (per-publisher subprefix `/wiki/alice/...` vs.
+deterministic shadowing). The `Mount` struct accommodates this
+additively; v2 stream mounts cover the feed/timeline case in the
+interim.
 
-### Block-form shortcodes (and reinstating `kv-show`)
+### JWT-claim UI parsing
 
-The v1 inline-only shortcode model can't usefully wrap visible content,
-which is why `kv-show` was dropped. Block form would parse
-`{{kv-show id="x"}}body content here{{/kv-show}}` and emit
-`<span data-show="$x"><!-- body content --></span>` so toggling the
-span actually toggles surrounding content.
-
-- Affects `internal/render/shortcodes.go` parser (currently a single
-  regex on inline matches)
-- The code-region pre-scan from `internal/render/codespans.go` already
-  protects literals inside fenced/inline code, so the block-form
-  parser can reuse `findCodeRegions` to skip openers/closers that
-  appear inside code
-- Doc updates in `docs/AUTHORING.md`
+Surface the user's NATS subject (the JWT's `sub` claim) in the
+identity tile. v2 deliberately did not add `nats.go/jwt/v2` as a
+dependency; v3 can if the value justifies it.
 
 ### `keyToPath` arbitrary transform DSL
 
-v1 ships `identity` and `dot-to-slash` only. If users hit cases that
-need more, lift `keyToPath` to a small expression language. No
-demand seen yet; defer until there is.
+v2 ships `identity` and `dot-to-slash` only. Lift to a small
+expression language when a real case requires more.
 
 ### `onChange: reload` policy
 
-Plan called for `ignore` / `notify` / `reload`. v1 ships the first two.
-`reload` would issue a SSE reload event when the source's underlying
-content changes (vs. `notify` which just shows a "new version" badge).
+Plan called for `ignore` / `notify` / `reload`. v2 ships the first
+two. `reload` would issue an SSE reload event on KV/OS digest change.
 Coordinate with the existing `/_/reload` SSE infrastructure.
-
-### Render cache keyed on FS-layer-digest
-
-Premature optimization in v1. Defer until profiling shows a real cost.
-
-### Class-only chroma formatter
-
-CSS-only change, but needs theme decisions. Lets us drop
-`style-src 'unsafe-inline'` from the CSP. See `internal/render/markdown.go`.
 
 ### Dynamic-mount frontmatter `live:` allowlist
 
-v1 just ignores `live:` declarations in KV-mounted page values
-(rendered as badges). v2 could honor them gated by a per-mount
-`live.allowBuckets` / `allowObjects` / `allowStreams` allow-list.
-The defense-in-depth posture is documented in `docs/SECURITY.md`.
+KV/stream-mounted pages currently have their `live:` frontmatter
+dropped entirely (audit-logged). v3 could honor it gated by a
+per-mount `live.allowBuckets` / `allowObjects` / `allowStreams`
+allowlist. The defense-in-depth posture is documented in
+`docs/SECURITY.md`.
 
-## Code-review items deferred
+### Class-only chroma formatter
 
-From the in-session adversarial review and the code-reviewer agent
-pass. None block v1, all are worth picking up in v2.
+CSS-only change, lets us drop `style-src 'unsafe-inline'` from the
+CSP. See `internal/render/markdown.go`. Needs a theme decision.
 
-| Severity | Where | What |
-| -------- | ----- | ---- |
-| Minor (style) | `internal/server/mounts.go:170` | `handleOSMountObject` calls `e.PathMap.AllowKey(suffix)` directly while `handleKVMountPage` uses `PathToKey`. Equivalent for OS today (always identity mode); inconsistent. |
-| Minor | `internal/server/middleware.go:39` + `docs/OPERATIONS.md` | `originCheck` allows POST with no `Origin` header (intentional for non-browser clients on loopback). Worth a doc comment in code AND one sentence under "Common errors" in OPERATIONS.md so operators hitting a silent 403 from a curl-based health check have a starting point. |
-| Minor (test infra) | `internal/server/integration_test.go::readSSEEvent` | Goroutine leak when the timeout path fires; resolves when `defer resp.Body.Close()` runs. Cosmetic. |
+### Render cache keyed on FS-layer-digest
 
-## Operational follow-ups
+Premature in v1 and v2. Defer until profiling shows a real cost.
 
-- Tag v1 (`git tag v1.0.0` once you're satisfied)
-- Consider a CI workflow (GitHub Actions for `make test-all`)
-- Decide on a public repo location (the module path is
-  `github.com/johnweldon/nats-portal` but no remote is configured)
+## Code-residual items found during v2 verification
 
-## Quick re-orientation for a future session
+Small, well-scoped, can land any time.
 
-Project root: `/Users/weldon/build/projects/tools/nats-portal/`
+### Custom `ItemUrl` template support for stream mounts
 
-Key files for v2 work:
+v2 stream mounts only support the default `seq-{{.Sequence}}` URL
+shape. The schema accepts a custom `itemUrl` template but the
+inbound URL parser always looks for `seq-N` (see
+`internal/server/mounts.go::parseStreamSeq`). Honoring custom
+templates needs an inverse-routing strategy (likely subject filter +
+template-match lookup). Worth a doc note in `docs/SOURCES.md` until
+the runtime support lands.
 
-- `internal/render/shortcodes.go` — shortcode registry; touch for block-form
-- `internal/mounts/manifest.go` — sources.yaml schema; extend for streams
-- `internal/mounts/registry.go` — mount table; `Entry` already has
-  the per-mount knobs that streams will need
-- `internal/natsclient/` — adapter package; add `stream.go` here
-- `cmd/root.go` — wires everything; new flags go here for `-bundle`
-- `docs/SOURCES.md` — schema doc; update when schema changes
-- `docs/AUTHORING.md` — frontmatter + shortcode reference
+### nats CLI `-H` vs `ObjectMeta.Metadata` (A4 follow-up)
 
-Run locally:
+The nats CLI's `-H Header:Value` populates `nats.Header`, not the
+typed `Metadata map[string]string`. A4's `Author:` rendering reads
+typed `Metadata` per the
+[`natsgo-kv-headers-not-exposed`](~/.claude/projects/-Users-weldon-build-projects-tools-nats-portal/memory/project_natsgo_kv_headers_gap.md)
+project memory. Either:
 
-```sh
-make build && ./site -port 0
-make dev-nats   # in another terminal, requires nats-server in PATH
-make test-all
-```
+1. doc-only: tell operators to set Metadata programmatically (e.g.
+   via a small `nats-portal publish` subcommand), or
+2. small adapter fallback: also read `info.Headers["Nats-Author"]`
+   when `info.Metadata["Nats-Author"]` is absent.
 
-The v1 plan describes the target system thoroughly; this file lists
-what's NOT yet implemented.
+Low priority; integration test `TestObjInfoMetadata` proves the
+typed path works.
+
+### Configurable bundle size caps
+
+`internal/content/bundle.go` hardcodes `maxFileBytes = 50 MB` and
+`maxBundleBytes = 500 MB` with `// TODO: make configurable` notes.
+Bump to flags or `BundleConfig` fields when an operator needs to
+publish larger artifacts.
+
+### `internal/mounts/streammount.go` was a planned-but-not-created file
+
+The v2 plan called for a `streammount.go` helpers file in the
+`mounts` package. The helpers (`parseStreamSeq`, `streamListLimit`)
+landed in `internal/server/mounts.go` instead, since they consume
+HTTP types directly. No functional gap; just a doc-vs-code drift
+worth refactoring out if `mounts/` grows new stream-related logic.
+
+## Explicit v3 non-goals (per locked vision)
+
+These were named as non-goals when the v2 plan was approved. A
+session that wants to revisit must re-confirm with the user before
+scoping.
+
+- Browser publishing / upload UI
+- Multi-tenant browser auth (one portal serving many users)
+- Cross-account JWT delegation
+- Central federation / discovery registry
+- Public read-only view to non-NATS browsers
