@@ -162,8 +162,10 @@ x
 }
 
 // readSSEEvent reads up to one full SSE event (terminated by "\n\n")
-// or returns an error / timeout.
-func readSSEEvent(r io.Reader, timeout time.Duration) (string, error) {
+// or returns an error / timeout. On timeout the body is closed explicitly
+// so the dispatching goroutine unblocks immediately rather than waiting
+// for the caller's defer to run.
+func readSSEEvent(r io.ReadCloser, timeout time.Duration) (string, error) {
 	type res struct {
 		s   string
 		err error
@@ -192,6 +194,7 @@ func readSSEEvent(r io.Reader, timeout time.Duration) (string, error) {
 	case r := <-ch:
 		return r.s, r.err
 	case <-time.After(timeout):
+		r.Close()
 		return "", context.DeadlineExceeded
 	}
 }
